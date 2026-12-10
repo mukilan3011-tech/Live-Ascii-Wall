@@ -66,8 +66,20 @@ fi
 # 5. Track whether plasmashell already mapped an older version of our C++ QML plugin
 NEED_PLASMA_RELOAD=0
 PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
-if [[ -n "$PLASMA_PID" ]] && grep -q "libasciiluffyplugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
-    NEED_PLASMA_RELOAD=1
+if [[ -n "$PLASMA_PID" ]]; then
+    if grep -q "libasciiluffyplugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
+        NEED_PLASMA_RELOAD=1
+    fi
+
+    if ! tr '\0' '\n' < "/proc/${PLASMA_PID}/environ" 2>/dev/null |
+        grep -Fq "QML_IMPORT_PATH=${HOME}/.local/lib/qt6/qml"; then
+        NEED_PLASMA_RELOAD=1
+    fi
+
+    if ! tr '\0' '\n' < "/proc/${PLASMA_PID}/environ" 2>/dev/null |
+        grep -Fq "QML2_IMPORT_PATH=${HOME}/.local/lib/qt6/qml"; then
+        NEED_PLASMA_RELOAD=1
+    fi
 fi
 
 # 6. Build C++ QML plugin, shader bundle (.qsb), and verification tool
@@ -80,13 +92,45 @@ cmake --build "$BUILD_DIR"
 log "[3/7] Installing QML module..."
 cmake --install "$BUILD_DIR"
 
-# 8. Link default video cleanly into user data dir (no duplicate 37MB copy)
+# 8. Configure QML import paths for future KDE Plasma sessions
+log "Configuring KDE Plasma QML import paths..."
+
+PLASMA_ENV_DIR="${HOME}/.config/plasma-workspace/env"
+PLASMA_ENV_FILE="${PLASMA_ENV_DIR}/ascii-wallpaper.sh"
+
+mkdir -p "$PLASMA_ENV_DIR"
+touch "$PLASMA_ENV_FILE"
+
+add_env_line() {
+    local line="$1"
+    grep -Fqx "$line" "$PLASMA_ENV_FILE" || printf '%s\n' "$line" >> "$PLASMA_ENV_FILE"
+}
+
+add_env_line '# Managed by ASCII-Wallpaper installer'
+add_env_line 'export QML_IMPORT_PATH="$HOME/.local/lib/qt6/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"'
+add_env_line 'export QML2_IMPORT_PATH="$HOME/.local/lib/qt6/qml${QML2_IMPORT_PATH:+:$QML2_IMPORT_PATH}"'
+
+chmod +x "$PLASMA_ENV_FILE"
+
+grep -Fq 'QML_IMPORT_PATH=' "$PLASMA_ENV_FILE" || fail "QML import path configuration missing."
+grep -Fq 'QML2_IMPORT_PATH=' "$PLASMA_ENV_FILE" || fail "QML2 import path configuration missing."
+
+log "KDE Plasma QML environment configured."
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user set-environment \
+        "QML_IMPORT_PATH=${HOME}/.local/lib/qt6/qml" \
+        "QML2_IMPORT_PATH=${HOME}/.local/lib/qt6/qml" ||
+        fail "Could not update the systemd user environment."
+fi
+
+# 9. Link default video cleanly into user data dir (no duplicate 37MB copy)
 mkdir -p "$DATA_DIR"
 if [[ ! -e "$DATA_DIR/luffy-h264.mp4" || -L "$DATA_DIR/luffy-h264.mp4" ]]; then
     ln -sfn "$VIDEO_PATH" "$DATA_DIR/luffy-h264.mp4"
 fi
 
-# 9. Install or upgrade Plasma/Wallpaper KPackage for current user only
+# 10. Install or upgrade Plasma/Wallpaper KPackage for current user only
 log "[4/7] Installing Plasma 6 wallpaper plugin '$PLUGIN_ID'..."
 if kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; then
     kpackagetool6 --type Plasma/Wallpaper --upgrade "$PROJECT_DIR/wallpaper"
@@ -110,16 +154,33 @@ log "Verified glyph atlas generator and compiled shader."
 log "[6/7] Backing up the existing desktop wallpaper..."
 python3 "$SCRIPT_DIR/plasma-wallpaper.py" backup --state-file "$STATE_FILE"
 
-# If plasmashell had an older C++ .so mapped in memory, reload plasmashell so it picks up the upgraded .so cleanly
-if [[ "$NEED_PLASMA_RELOAD" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
-    log "Reloading plasmashell to pick up upgraded C++ QML plugin..."
-    systemctl --user restart plasma-plasmashell.service
-    for _ in $(seq 1 30); do
-        if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'print("ok")' >/dev/null 2>&1; then
+# Reload Plasma when its current process lacks the required QML environment
+if [[ "$NEED_PLASMA_RELOAD" -eq 1 ]]; then
+    command -v systemctl >/dev/null 2>&1 ||
+        fail "Plasma needs reloading, but systemctl is unavailable."
+
+    log "Reloading Plasma to apply the QML environment..."
+    systemctl --user restart plasma-plasmashell.service ||
+        fail "Could not restart Plasma."
+
+    PLASMA_READY=0
+    for _ in $(seq 1 40); do
+        PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
+
+        if [[ -n "$PLASMA_PID" ]] &&
+           tr '\\0' '\\n' < "/proc/${PLASMA_PID}/environ" 2>/dev/null |
+           grep -Fq "QML_IMPORT_PATH=${HOME}/.local/lib/qt6/qml" &&
+           tr '\\0' '\\n' < "/proc/${PLASMA_PID}/environ" 2>/dev/null |
+           grep -Fq "QML2_IMPORT_PATH=${HOME}/.local/lib/qt6/qml"; then
+            PLASMA_READY=1
             break
         fi
-        sleep 0.3
+
+        sleep 0.5
     done
+
+    [[ "$PLASMA_READY" -eq 1 ]] ||
+        fail "Plasma restarted but did not inherit the required QML import paths. Wallpaper was not activated."
 fi
 
 # 12. Activate ASCII wallpaper on all current desktop screens and verify
