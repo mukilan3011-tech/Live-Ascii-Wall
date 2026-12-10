@@ -16,7 +16,7 @@ A real-time, GPU-accelerated, full-color RGB video-to-ASCII wallpaper for **KDE 
 
 <br>
 
-**[Installation](#-installation) · [Features](#-features) · [Commands](#-cli-commands) · [Uninstall](#-uninstallation)**
+**[Installation](#-installation) · [Features](#-features) · [Commands](#cli-commands) · [Uninstall](#uninstallation)**
 
 </div>
 
@@ -109,7 +109,7 @@ cd Live-Ascii-Wall
 
 The installer automatically builds the required components, installs the Plasma wallpaper plugin, registers the CLI command, backs up your existing wallpaper, and activates the default wallpaper.
 
-## ⌨️ CLI COMMANDS
+## CLI Commands
 
 Control your wallpaper directly from the terminal.
 
@@ -225,7 +225,7 @@ Live-Ascii-Wall/
 
 The installer checks required dependencies before building.
 
-## 🗑️ UNINSTALLATION
+## Uninstallation
 
 Want to return to your original desktop?
 
