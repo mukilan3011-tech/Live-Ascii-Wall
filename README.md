@@ -1,25 +1,24 @@
 # ⚡ ASCII LIVE WALLPAPER
 
-\<div align="center">
+<div align="center">
 
-\<img src="assets/ascii-frame.png" width="85%" alt="ASCII Live Wallpaper Preview">
+<img src="assets/ascii-frame.png" width="85%" alt="ASCII Live Wallpaper Preview">
 
 ### Turn your desktop into an anime-inspired ASCII experience.
 
 A real-time, GPU-accelerated, full-color RGB video-to-ASCII wallpaper for **KDE Plasma 6**.
 
-\<br>
+<br>
 
 
 
-\
 
 
-\<br>
+<br>
 
 **[Installation](#-installation) · [Features](#-features) · [Commands](#-cli-commands) · [Uninstall](#-uninstallation)**
 
-\</div>
+</div>
 
 ---
 
@@ -31,59 +30,59 @@ ASCII Live Wallpaper transforms video frames into dynamic ASCII characters while
 
 ## ✨ FEATURES
 
-\<table>
-\<tr>
-\<td width="50%">
+<table>
+<tr>
+<td width="50%">
 
 ### 🎨 True RGB Colors
 
 Preserves the original video colors in every rendered ASCII character.
 
-\</td>
-\<td width="50%">
+</td>
+<td width="50%">
 
 ### ⚡ GPU Rendering
 
 Real-time rendering using Qt Quick RHI and GLSL shaders.
 
-\</td> \</tr> \<tr> \<td width="50%">
+</td> </tr> <tr> <td width="50%">
 
 ### 🎬 Video Playback
 
 Load and switch supported video files without restarting Plasma.
 
-\</td> \<td width="50%">
+</td> <td width="50%">
 
 ### 🎛️ Full Controls
 
 Play, pause, stop, seek, volume, mute, and looping.
 
-\</td> \</tr> \<tr> \<td width="50%">
+</td> </tr> <tr> <td width="50%">
 
 ### 🔧 Deep Customization
 
 Character size, density, fonts, character sets, brightness, contrast, and gamma.
 
-\</td>
-\<td width="50%">
+</td>
+<td width="50%">
 
 ### 🖤 Dark Glass UI
 
 A minimal settings studio with a live ASCII preview.
 
-\</td> \</tr> \<tr> \<td width="50%">
+</td> </tr> <tr> <td width="50%">
 
 ### 🖥️ Quality Settings
 
 Adjust rendering quality from Performance to Ultra.
 
-\</td> \<td width="50%">
+</td> <td width="50%">
 
 ### 🔄 Safe Restoration
 
 Back up and restore your previous KDE wallpaper configuration.
 
-\</td> \</tr> \</table>
+</td> </tr> </table>
 
 ## 🚀 INSTALLATION
 
@@ -102,11 +101,11 @@ cd Live-Ascii-Wall
 ./scripts/ascii-wallpaper install
 ```
 
-\<div align="center">
+<div align="center">
 
 ### That's it. Your Luffy ASCII wallpaper is ready.
 
-\</div>
+</div>
 
 The installer automatically builds the required components, installs the Plasma wallpaper plugin, registers the CLI command, backs up your existing wallpaper, and activates the default wallpaper.
 
@@ -160,17 +159,17 @@ Customize:
 
 ## 🖼️ PROJECT PREVIEW
 
-\<div align="center">
+<div align="center">
 
-\<img src="assets/reference.png" width="80%" alt="ASCII Live Wallpaper reference preview">
+<img src="assets/reference.png" width="80%" alt="ASCII Live Wallpaper reference preview">
 
 *ASCII rendering reference*
 
-\<img src="assets/ascii-frame.png" width="80%" alt="ASCII Live Wallpaper rendered frame">
+<img src="assets/ascii-frame.png" width="80%" alt="ASCII Live Wallpaper rendered frame">
 
 *Rendered ASCII frame*
 
-\</div>
+</div>
 
 ## 🛠️ TECHNOLOGY STACK
 
@@ -238,7 +237,7 @@ The uninstaller restores the previous wallpaper and removes installed components
 
 ---
 
-\<div align="center">
+<div align="center">
 
 ## ⚡ MAKE YOUR DESKTOP DIFFERENT.
 
@@ -248,4 +247,4 @@ Made with ❤️ for KDE Plasma 6.
 
 [GitHub Repository](https://github.com/mukilan3011-tech/Live-Ascii-Wall)
 
-\</div>
+</div>
