@@ -161,13 +161,9 @@ Customize:
 
 <div align="center">
 
-<img src="assets/reference.png" width="80%" alt="ASCII Live Wallpaper reference preview">
+<img src="assets/ascii-frame.png" width="90%" alt="ASCII Live Wallpaper preview">
 
-*ASCII rendering reference*
-
-<img src="assets/ascii-frame.png" width="80%" alt="ASCII Live Wallpaper rendered frame">
-
-*Rendered ASCII frame*
+*Real-time GPU-accelerated Luffy ASCII wallpaper*
 
 </div>
 
