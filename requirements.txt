@@ -1,0 +1,4 @@
+# Runtime & build dependencies are provided by Arch Linux native packages (no external PyPI packages required):
+#   pacman -S --needed base-devel cmake ninja qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-shadertools libplasma ffmpeg intel-media-driver python
+#
+# Python scripts use only the Python 3 standard library.

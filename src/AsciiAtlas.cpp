@@ -1,0 +1,395 @@
+#include "AsciiAtlas.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QFontMetricsF>
+#include <QImage>
+#include <QPainter>
+#include <QSet>
+#include <QStandardPaths>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+}
+
+#include <algorithm>
+#include <vector>
+
+namespace {
+
+constexpr int kSlotWidth = 36;
+constexpr int kSlotHeight = 68;
+
+void configureVaapiEnvironment()
+{
+    if (!qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")) {
+        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "vaapi");
+    }
+    if (!qEnvironmentVariableIsSet("LIBVA_DRIVER_NAME")) {
+        qputenv("LIBVA_DRIVER_NAME", "iHD");
+    }
+}
+
+QString normalizeLocalPath(const QString &pathOrUrl)
+{
+    const QString trimmed = pathOrUrl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QUrl url(trimmed);
+    if (url.isValid() && url.isLocalFile())
+        return url.toLocalFile();
+    if (trimmed.startsWith(QLatin1String("file://")))
+        return QUrl(trimmed).toLocalFile();
+    return trimmed;
+}
+
+} // namespace
+
+AsciiAtlas::AsciiAtlas(QObject *parent)
+    : QObject(parent)
+{
+    configureVaapiEnvironment();
+    m_hwAccelConfigured = true;
+    generateAtlas();
+}
+
+void AsciiAtlas::setFontFamily(const QString &family)
+{
+    const QString trimmed = family.trimmed();
+    if (m_fontFamily == trimmed)
+        return;
+    m_fontFamily = trimmed;
+    generateAtlas();
+    emit atlasChanged();
+}
+
+void AsciiAtlas::setRampPreset(const QString &preset)
+{
+    const QString normalized = preset.trimmed().toLower();
+    if (m_rampPreset == normalized)
+        return;
+    m_rampPreset = normalized;
+    generateAtlas();
+    emit atlasChanged();
+}
+
+void AsciiAtlas::setCustomChars(const QString &chars)
+{
+    if (m_customChars == chars)
+        return;
+    m_customChars = chars;
+    if (m_rampPreset == QLatin1String("custom")) {
+        generateAtlas();
+        emit atlasChanged();
+    }
+}
+
+void AsciiAtlas::rebuild()
+{
+    generateAtlas();
+    emit atlasChanged();
+}
+
+QUrl AsciiAtlas::defaultVideoUrl() const
+{
+    const QString dataPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+        + QStringLiteral("/ascii-wallpaper/luffy-h264.mp4");
+    if (QFileInfo::exists(dataPath)) {
+        return QUrl::fromLocalFile(dataPath);
+    }
+    return QUrl();
+}
+
+QStringList AsciiAtlas::monospaceFonts() const
+{
+    QStringList out;
+    const QStringList preferred = {
+        QStringLiteral("Hack"),
+        QStringLiteral("JetBrainsMono Nerd Font"),
+        QStringLiteral("CaskaydiaCove Nerd Font Mono"),
+        QStringLiteral("DejaVu Sans Mono"),
+        QStringLiteral("Liberation Mono"),
+        QStringLiteral("Adwaita Mono"),
+        QStringLiteral("FreeMono"),
+    };
+    const QStringList installed = QFontDatabase::families();
+    for (const QString &f : preferred) {
+        if (installed.contains(f, Qt::CaseInsensitive) && !out.contains(f)) {
+            out.append(f);
+        }
+    }
+    for (const QString &f : installed) {
+        if (QFontDatabase::isFixedPitch(f) && !out.contains(f)) {
+            out.append(f);
+        }
+        if (out.size() >= 25)
+            break;
+    }
+    if (out.isEmpty()) {
+        out.append(QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+    }
+    return out;
+}
+
+QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
+{
+    QVariantMap res;
+    res.insert(QStringLiteral("valid"), false);
+
+    const QString localPath = normalizeLocalPath(pathOrUrl);
+    if (localPath.isEmpty()) {
+        res.insert(QStringLiteral("error"), QStringLiteral("No video file specified."));
+        return res;
+    }
+
+    const QFileInfo fi(localPath);
+    if (!fi.exists() || !fi.isFile()) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File does not exist: %1").arg(localPath));
+        return res;
+    }
+    if (!fi.isReadable() || fi.size() <= 0) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File is empty or unreadable."));
+        return res;
+    }
+
+    // Reject obvious non-video static image extensions early
+    const QString ext = fi.suffix().toLower();
+    static const QStringList kRejectedExts = {
+        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+        QStringLiteral("webp"), QStringLiteral("bmp"), QStringLiteral("gif"),
+        QStringLiteral("svg"), QStringLiteral("txt"), QStringLiteral("json"),
+        QStringLiteral("md"), QStringLiteral("pdf"), QStringLiteral("mp3"),
+        QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg")
+    };
+    if (kRejectedExts.contains(ext)) {
+        res.insert(QStringLiteral("error"), QStringLiteral("Unsupported file type '.%1'. Please choose a video file (e.g. MP4).").arg(ext));
+        return res;
+    }
+
+    AVFormatContext *fmtCtx = nullptr;
+    const QByteArray pathBytes = localPath.toUtf8();
+    int ret = avformat_open_input(&fmtCtx, pathBytes.constData(), nullptr, nullptr);
+    if (ret < 0 || !fmtCtx) {
+        char errBuf[AV_ERROR_MAX_STRING_SIZE] = {0};
+        av_strerror(ret, errBuf, sizeof(errBuf));
+        res.insert(QStringLiteral("error"), QStringLiteral("Unsupported or corrupt media container (%1).").arg(QString::fromUtf8(errBuf)));
+        return res;
+    }
+
+    struct Guard {
+        AVFormatContext **ctx;
+        ~Guard() { if (*ctx) avformat_close_input(ctx); }
+    } guard{&fmtCtx};
+
+    if (avformat_find_stream_info(fmtCtx, nullptr) < 0) {
+        res.insert(QStringLiteral("error"), QStringLiteral("Could not read media stream information."));
+        return res;
+    }
+
+    const QString fmtName = fmtCtx->iformat && fmtCtx->iformat->name
+        ? QString::fromUtf8(fmtCtx->iformat->name).toLower()
+        : QString();
+    if (fmtName.contains(QLatin1String("image2")) || fmtName.contains(QLatin1String("_pipe"))) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File is a still image (%1), not a video.").arg(fmtName));
+        return res;
+    }
+
+    int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIdx < 0) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File contains no playable video stream."));
+        return res;
+    }
+
+    AVStream *vstream = fmtCtx->streams[videoIdx];
+    AVCodecParameters *cp = vstream->codecpar;
+    if (!cp || cp->width <= 0 || cp->height <= 0) {
+        res.insert(QStringLiteral("error"), QStringLiteral("Video stream has invalid dimensions."));
+        return res;
+    }
+
+    const AVCodec *codec = avcodec_find_decoder(cp->codec_id);
+    if (!codec) {
+        res.insert(QStringLiteral("error"), QStringLiteral("No FFmpeg decoder available for codec '%1'.").arg(QString::fromUtf8(avcodec_get_name(cp->codec_id))));
+        return res;
+    }
+
+    // Reject single-frame attached cover art or 1-frame still images inside containers
+    if ((vstream->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File only contains a still image stream."));
+        return res;
+    }
+
+    double fps = 0.0;
+    const AVRational rate = av_guess_frame_rate(fmtCtx, vstream, nullptr);
+    if (rate.num > 0 && rate.den > 0) {
+        fps = av_q2d(rate);
+    }
+
+    qint64 durationMs = 0;
+    if (fmtCtx->duration > 0) {
+        durationMs = fmtCtx->duration / (AV_TIME_BASE / 1000);
+    } else if (vstream->duration > 0 && vstream->time_base.den > 0) {
+        durationMs = static_cast<qint64>(vstream->duration * av_q2d(vstream->time_base) * 1000.0);
+    }
+
+    const bool hasAudio = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+
+    res.insert(QStringLiteral("valid"), true);
+    res.insert(QStringLiteral("path"), localPath);
+    res.insert(QStringLiteral("url"), QUrl::fromLocalFile(localPath).toString());
+    res.insert(QStringLiteral("width"), cp->width);
+    res.insert(QStringLiteral("height"), cp->height);
+    res.insert(QStringLiteral("fps"), fps);
+    res.insert(QStringLiteral("durationMs"), durationMs);
+    res.insert(QStringLiteral("codec"), QString::fromUtf8(avcodec_get_name(cp->codec_id)));
+    res.insert(QStringLiteral("hasAudio"), hasAudio);
+    res.insert(QStringLiteral("error"), QString());
+    return res;
+}
+
+QString AsciiAtlas::rampForPreset(const QString &preset, const QString &customChars)
+{
+    if (preset == QLatin1String("custom")) {
+        QString cleaned;
+        QSet<QChar> seen;
+        cleaned.append(QLatin1Char(' '));
+        seen.insert(QLatin1Char(' '));
+        for (const QChar &ch : customChars) {
+            if (!ch.isPrint() || seen.contains(ch))
+                continue;
+            seen.insert(ch);
+            cleaned.append(ch);
+        }
+        if (cleaned.size() >= 2) {
+            return cleaned;
+        }
+    }
+    if (preset == QLatin1String("compact")) {
+        return QStringLiteral(" .:-=+*#%@");
+    }
+    if (preset == QLatin1String("minimal")) {
+        return QStringLiteral(" .oO@");
+    }
+    if (preset == QLatin1String("symbols")) {
+        return QStringLiteral(" .'`^\",:;!~+-=?*#%@");
+    }
+    if (preset == QLatin1String("dense")) {
+        return QStringLiteral(" .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$");
+    }
+    // "anime" (default): balanced high-detail ramp
+    return QStringLiteral(" .,:;r$zunvcxLOGDQ0+NMW&@");
+}
+
+QString AsciiAtlas::resolveMonospaceFont(const QString &preferred)
+{
+    const QStringList families = QFontDatabase::families();
+    const QStringList candidates = {
+        preferred,
+        QStringLiteral("Hack"),
+        QStringLiteral("JetBrainsMono Nerd Font"),
+        QStringLiteral("CaskaydiaCove Nerd Font Mono"),
+        QStringLiteral("DejaVu Sans Mono"),
+        QStringLiteral("Liberation Mono"),
+        QStringLiteral("Adwaita Mono"),
+        QStringLiteral("FreeMono"),
+    };
+
+    for (const QString &candidate : candidates) {
+        if (!candidate.isEmpty() && families.contains(candidate, Qt::CaseInsensitive)) {
+            return candidate;
+        }
+    }
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+}
+
+void AsciiAtlas::generateAtlas()
+{
+    const QString rawRamp = rampForPreset(m_rampPreset, m_customChars);
+    m_resolvedFont = resolveMonospaceFont(m_fontFamily);
+
+    QFont font(m_resolvedFont);
+    font.setPixelSize(46);
+    font.setWeight(QFont::DemiBold);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::PreferQuality));
+    font.setHintingPreference(QFont::PreferFullHinting);
+
+    QFontMetricsF fm(font);
+    const double charW = std::max(1.0, fm.horizontalAdvance(QLatin1Char('M')));
+    const double charH = std::max(1.0, fm.height());
+    m_cellAspect = std::clamp(charH / charW, 1.5, 2.3);
+
+    struct GlyphItem {
+        QChar ch;
+        quint64 weight = 0;
+        QImage img;
+    };
+    std::vector<GlyphItem> glyphs;
+    glyphs.reserve(rawRamp.size());
+
+    for (int i = 0; i < rawRamp.size(); ++i) {
+        const QChar ch = rawRamp.at(i);
+        QImage slot(kSlotWidth, kSlotHeight, QImage::Format_RGBA8888);
+        slot.fill(Qt::transparent);
+
+        quint64 weight = 0;
+        if (!ch.isSpace()) {
+            QPainter p(&slot);
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setFont(font);
+            p.setPen(Qt::white);
+            p.drawText(QRectF(0, 0, kSlotWidth, kSlotHeight), Qt::AlignCenter, QString(ch));
+            p.end();
+
+            for (int y = 0; y < kSlotHeight; ++y) {
+                const QRgb *line = reinterpret_cast<const QRgb *>(slot.constScanLine(y));
+                for (int x = 0; x < kSlotWidth; ++x) {
+                    weight += qAlpha(line[x]);
+                }
+            }
+        }
+        glyphs.push_back({ch, weight, std::move(slot)});
+    }
+
+    std::stable_sort(glyphs.begin(), glyphs.end(), [](const GlyphItem &a, const GlyphItem &b) {
+        return a.weight < b.weight;
+    });
+
+    QString sortedRamp;
+    sortedRamp.reserve(static_cast<int>(glyphs.size()));
+    for (const auto &g : glyphs) {
+        sortedRamp.append(g.ch);
+    }
+
+    m_activeRamp = sortedRamp;
+    m_glyphCount = sortedRamp.size();
+
+    const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+        + QStringLiteral("/ascii-wallpaper");
+    QDir().mkpath(cacheDir);
+
+    const QByteArray key = (m_resolvedFont + QLatin1Char('|') + sortedRamp + QStringLiteral("|v2")).toUtf8();
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(16));
+    const QString filePath = cacheDir + QStringLiteral("/atlas_%1.png").arg(hash);
+
+    if (!QFileInfo::exists(filePath)) {
+        const int width = kSlotWidth * m_glyphCount;
+        const int height = kSlotHeight;
+        QImage atlas(width, height, QImage::Format_RGBA8888);
+        atlas.fill(Qt::transparent);
+
+        QPainter painter(&atlas);
+        for (int i = 0; i < m_glyphCount; ++i) {
+            painter.drawImage(i * kSlotWidth, 0, glyphs[i].img);
+        }
+        painter.end();
+        atlas.save(filePath, "PNG");
+    }
+
+    m_atlasUrl = QUrl::fromLocalFile(filePath);
+}

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0
+      http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+
+  <group name="General">
+    <entry name="VideoPath" type="String">
+      <label>Path to MP4 video file</label>
+      <default></default>
+    </entry>
+    <entry name="CharSize" type="Int">
+      <label>Character cell width in pixels</label>
+      <default>9</default>
+    </entry>
+    <entry name="Density" type="Double">
+      <label>Character density curve</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="Contrast" type="Double">
+      <label>Contrast multiplier</label>
+      <default>1.15</default>
+    </entry>
+    <entry name="Brightness" type="Double">
+      <label>Brightness offset</label>
+      <default>0.0</default>
+    </entry>
+    <entry name="Gamma" type="Double">
+      <label>Gamma correction</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="EdgeBoost" type="Double">
+      <label>Edge ink preservation</label>
+      <default>0.45</default>
+    </entry>
+    <entry name="Scanlines" type="Bool">
+      <label>Enable CRT scanlines</label>
+      <default>false</default>
+    </entry>
+    <entry name="ScanlineIntensity" type="Double">
+      <label>CRT scanline intensity</label>
+      <default>0.25</default>
+    </entry>
+    <entry name="RampPreset" type="String">
+      <label>Character ramp preset</label>
+      <default>anime</default>
+    </entry>
+    <entry name="CustomChars" type="String">
+      <label>Custom ASCII character set</label>
+      <default> .:-=+*#%@</default>
+    </entry>
+    <entry name="FontFamily" type="String">
+      <label>Monospace font family</label>
+      <default>Hack</default>
+    </entry>
+    <entry name="RenderQuality" type="Int">
+      <label>Rendering quality (0=Performance, 1=Balanced, 2=High, 3=Ultra)</label>
+      <default>2</default>
+    </entry>
+    <entry name="FitMode" type="Int">
+      <label>Aspect fit mode (0=Cover, 1=Contain)</label>
+      <default>0</default>
+    </entry>
+    <entry name="PlaybackRate" type="Double">
+      <label>Video playback speed</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="Paused" type="Bool">
+      <label>Pause video playback</label>
+      <default>false</default>
+    </entry>
+    <entry name="Loop" type="Bool">
+      <label>Loop video continuously</label>
+      <default>true</default>
+    </entry>
+    <entry name="Volume" type="Double">
+      <label>Audio volume (0.0 to 1.0)</label>
+      <default>0.7</default>
+    </entry>
+    <entry name="Muted" type="Bool">
+      <label>Mute video audio</label>
+      <default>true</default>
+    </entry>
+  </group>
+
+</kcfg>

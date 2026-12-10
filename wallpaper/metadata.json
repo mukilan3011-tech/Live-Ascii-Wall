@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "ASCII Wallpaper"
+            }
+        ],
+        "Category": "Animated",
+        "Description": "GPU-accelerated full-color RGB ASCII video live wallpaper for KDE Plasma 6",
+        "Icon": "preferences-desktop-wallpaper",
+        "Id": "org.ascii.luffy",
+        "License": "MIT",
+        "Name": "ASCII Live Wallpaper 2.0",
+        "Version": "2.0.0"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

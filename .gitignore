@@ -1,0 +1,32 @@
+# Build output
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+.ninja_*
+.ninja_log
+.ninja_deps
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Temporary files
+*.log
+*.tmp
+*.swp
+*~
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.bak
