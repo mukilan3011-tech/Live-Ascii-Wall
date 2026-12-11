@@ -5,7 +5,25 @@ SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
-case "${1:-help}" in
+BACKEND_ARGS=()
+if [[ "${1:-}" == "--backend" ]]; then
+    if [[ $# -lt 2 ]]; then
+        echo "Missing value for --backend" >&2
+        exit 2
+    fi
+    BACKEND_ARGS=(--backend "$2")
+    shift 2
+elif [[ "${1:-}" == --backend=* ]]; then
+    BACKEND_ARGS=(--backend "${1#--backend=}")
+    shift
+fi
+
+CMD="${1:-help}"
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+
+case "$CMD" in
     install)
         "$SCRIPT_DIR/install.sh"
         mkdir -p "$HOME/.local/bin"
@@ -16,23 +34,23 @@ case "${1:-help}" in
         exec env QT_QUICK_CONTROLS_STYLE=Basic "$SCRIPT_DIR/run.sh" --settings
         ;;
     start)
-        exec "$SCRIPT_DIR/run.sh"
+        exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} start "$@"
         ;;
     stop)
-        exec "$SCRIPT_DIR/restore-wallpaper.sh"
+        exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} stop "$@"
         ;;
     restart)
-        exec "$SCRIPT_DIR/run.sh" --restart
+        exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} restart "$@"
         ;;
     status)
-        exec python3 "$SCRIPT_DIR/plasma-wallpaper.py" status
+        exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} status "$@"
         ;;
     uninstall)
         "$SCRIPT_DIR/uninstall.sh"
         rm -f "$HOME/.local/bin/ascii-wallpaper"
         echo "ASCII Wallpaper command removed."
         ;;
-   
+
 
     help|--help|-h)
         CYAN='\033[1;36m'
@@ -87,7 +105,7 @@ case "${1:-help}" in
         ;;
 
     *)
-        echo "Unknown command: $1"
+        echo "Unknown command: $CMD"
         echo "Run 'ascii-wallpaper help' for usage."
         exit 1
         ;;
