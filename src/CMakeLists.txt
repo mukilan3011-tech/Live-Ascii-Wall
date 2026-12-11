@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Qml DBus ShaderTools)
+find_package(LayerShellQt QUIET)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 
@@ -155,6 +156,14 @@ target_link_libraries(ascii-wallpaper-host PRIVATE
     Qt6::DBus
     PkgConfig::LIBAV
 )
+
+if(LayerShellQt_FOUND)
+    message(STATUS "LayerShellQt found — enabling Wayland layer-shell backend in ascii-wallpaper-host")
+    target_link_libraries(ascii-wallpaper-host PRIVATE LayerShellQt::Interface)
+    target_compile_definitions(ascii-wallpaper-host PRIVATE ASCII_HAVE_LAYERSHELLQT=1)
+else()
+    message(STATUS "LayerShellQt not found — ascii-wallpaper-host will build without layer-shell backend")
+endif()
 
 add_executable(ascii-dbus-test
     host/dbus_test.cpp

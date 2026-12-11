@@ -194,8 +194,9 @@ class TestSessionAndDesktopDetection(unittest.TestCase):
             self.assertEqual(hypr.desktop, "hyprland")
             hypr_compat = assess_compatibility(hypr, detect_distro(os_rel))
             self.assertTrue(hypr_compat.detected)
-            self.assertFalse(hypr_compat.implemented)
+            self.assertTrue(hypr_compat.implemented)
             self.assertFalse(hypr_compat.verified)
+            self.assertEqual(hypr_compat.status_label, "implemented-unverified")
 
 
 if __name__ == "__main__":

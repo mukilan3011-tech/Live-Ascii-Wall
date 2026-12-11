@@ -151,9 +151,9 @@ ascii-wallpaper restart
 ascii-wallpaper stop
 ```
 
-### Standalone Window Host
+### Standalone Window & Wayland Layer-Shell Host
 
-You can also run the shared GPU ASCII rendering engine outside KDE Plasma in a standalone Qt 6 window (`~/.local/bin/ascii-wallpaper-host`):
+You can also run the shared GPU ASCII rendering engine outside KDE Plasma using `~/.local/bin/ascii-wallpaper-host`:
 
 ```bash
 # Launch standalone window using shared ~/.config/ascii-wallpaper/config.json
@@ -163,6 +163,20 @@ ascii-wallpaper-host --backend window
 ascii-wallpaper-host --backend window --video assets/luffy-h264.mp4 --width 1280 --height 720
 ascii-wallpaper-host --backend window --fullscreen
 ```
+
+#### Hyprland Backend (Wayland Layer Shell via LayerShellQt)
+
+When built with `LayerShellQt`, `ascii-wallpaper-host --backend layer-shell` attaches an ASCII surface on the Wayland `background` layer for every connected monitor (non-focus-stealing, input-transparent, and dynamic on monitor hotplug). `ascii-wallpaper` selects the `hyprland` backend automatically inside Hyprland, or you can target it with `--backend hyprland`:
+
+```bash
+ascii-wallpaper start          # Start LayerShellQt background wallpaper
+ascii-wallpaper status         # Show running state and detected Hyprland monitors
+ascii-wallpaper stop           # Stop owned Hyprland wallpaper host
+ascii-wallpaper autostart enable   # Adds ~/.config/hypr/ascii-wallpaper.conf + source block
+ascii-wallpaper autostart disable  # Removes only ASCII-Wallpaper autostart entries
+```
+
+> **Verification status:** Implemented and compile/unit-tested on Arch Linux (KDE Plasma 6 host). Live compositor stacking, monitor hotplug, and input pass-through should be verified directly inside an active Hyprland session.
 
 Window shortcuts: `Esc` or `Q` / `Ctrl+Q` to exit, `Space` to play/pause, `M` to mute/unmute, `F` to toggle fullscreen.
 

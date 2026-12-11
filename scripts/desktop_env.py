@@ -324,7 +324,21 @@ def assess_compatibility(env_info: DesktopEnvInfo, distro_info: DistroInfo) -> C
             ),
         )
 
-    if de in ("hyprland", "gnome", "xfce", "cinnamon", "cosmic"):
+    if de == "hyprland":
+        return CompatibilityInfo(
+            backend="hyprland",
+            detected=True,
+            implemented=True,
+            verified=False,
+            status_label="implemented-unverified",
+            reason=(
+                f"Hyprland backend ({env_info.session_type}, compositor '{env_info.compositor}') is "
+                f"implemented via LayerShellQt, but runtime compatibility in a live Hyprland session "
+                f"has not yet been verified from this environment."
+            ),
+        )
+
+    if de in ("gnome", "xfce", "cinnamon", "cosmic"):
         return CompatibilityInfo(
             backend=de,
             detected=True,
@@ -333,7 +347,7 @@ def assess_compatibility(env_info: DesktopEnvInfo, distro_info: DistroInfo) -> C
             status_label="planned",
             reason=(
                 f"Desktop '{de}' ({env_info.session_type}, compositor '{env_info.compositor}') "
-                f"is detected, but its rendering backend is not implemented yet in Phase 3A."
+                f"is detected, but its rendering backend is not implemented yet."
             ),
         )
 

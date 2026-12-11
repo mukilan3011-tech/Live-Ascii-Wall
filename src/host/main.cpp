@@ -11,18 +11,27 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLibraryInfo>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlError>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTimer>
 #include <QUrl>
+
+#ifdef ASCII_HAVE_LAYERSHELLQT
+#include <LayerShellQt/Window>
+#endif
 
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -186,10 +195,180 @@ DbusOwnershipCheck determineDbusRole(bool explicitClient)
     };
 }
 
+bool wantsLayerShellBackendArg(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!arg)
+            continue;
+        if (std::strcmp(arg, "--backend=layer-shell") == 0) {
+            return true;
+        }
+        if (std::strcmp(arg, "--backend") == 0 && (i + 1) < argc && argv[i + 1]) {
+            if (std::strcmp(argv[i + 1], "layer-shell") == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+#ifdef ASCII_HAVE_LAYERSHELLQT
+class LayerShellController : public QObject
+{
+public:
+    LayerShellController(QQmlApplicationEngine &engine, QVariantMap baseHostOptions, QObject *parent = nullptr)
+        : QObject(parent)
+        , m_component(&engine, QUrl(QStringLiteral("qrc:/ascii/host/LayerShellSurface.qml")))
+        , m_baseHostOptions(std::move(baseHostOptions))
+    {
+    }
+
+    ~LayerShellController() override
+    {
+        const auto windows = m_surfaces.values();
+        m_surfaces.clear();
+        for (QQuickWindow *win : windows) {
+            if (win) {
+                win->close();
+                win->deleteLater();
+            }
+        }
+    }
+
+    bool initialize(QGuiApplication &app)
+    {
+        if (m_component.isError()) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: Failed to compile LayerShellSurface.qml: %s\n",
+                         qPrintable(m_component.errorString()));
+            return false;
+        }
+
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (screens.isEmpty()) {
+            std::fprintf(stderr, "[ascii-wallpaper-host] ERROR: No screens reported by Wayland compositor.\n");
+            return false;
+        }
+
+        for (QScreen *screen : screens) {
+            if (!attachScreen(screen)) {
+                return false;
+            }
+        }
+
+        connect(&app, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+            attachScreen(screen);
+        });
+        connect(&app, &QGuiApplication::screenRemoved, this, [this](QScreen *screen) {
+            detachScreen(screen);
+        });
+        return true;
+    }
+
+private:
+    bool attachScreen(QScreen *screen)
+    {
+        if (!screen || m_surfaces.contains(screen)) {
+            return true;
+        }
+
+        QVariantMap opts = m_baseHostOptions;
+        const bool isPrimary = (m_primaryScreen == nullptr);
+        opts.insert(QStringLiteral("primarySurface"), isPrimary);
+
+        QObject *obj = m_component.createWithInitialProperties({{QStringLiteral("hostOptions"), opts}});
+        if (!obj) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: Failed to create LayerShellSurface for monitor '%s': %s\n",
+                         qPrintable(screen->name()),
+                         qPrintable(m_component.errorString()));
+            return false;
+        }
+
+        auto *win = qobject_cast<QQuickWindow *>(obj);
+        if (!win) {
+            obj->deleteLater();
+            std::fprintf(stderr, "[ascii-wallpaper-host] ERROR: LayerShellSurface root item is not a QQuickWindow.\n");
+            return false;
+        }
+
+        LayerShellQt::Window *layerWin = LayerShellQt::Window::get(win);
+        if (!layerWin) {
+            win->deleteLater();
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: LayerShellQt::Window integration unavailable on monitor '%s'.\n",
+                         qPrintable(screen->name()));
+            return false;
+        }
+
+        layerWin->setLayer(LayerShellQt::Window::LayerBackground);
+        layerWin->setAnchors(LayerShellQt::Window::Anchors(
+            LayerShellQt::Window::AnchorTop
+            | LayerShellQt::Window::AnchorBottom
+            | LayerShellQt::Window::AnchorLeft
+            | LayerShellQt::Window::AnchorRight));
+        layerWin->setExclusiveZone(-1);
+        layerWin->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+        layerWin->setActivateOnShow(false);
+        layerWin->setScope(QStringLiteral("ascii-wallpaper"));
+        layerWin->setCloseOnDismissed(true);
+        layerWin->setScreen(screen);
+
+        win->setScreen(screen);
+        win->setFlags(win->flags() | Qt::FramelessWindowHint | Qt::WindowTransparentForInput);
+        win->resize(screen->size());
+
+        m_surfaces.insert(screen, win);
+        if (!m_primaryScreen) {
+            m_primaryScreen = screen;
+        }
+
+        connect(win, &QObject::destroyed, this, [this, screen]() {
+            if (m_surfaces.value(screen) == sender()) {
+                m_surfaces.remove(screen);
+                if (m_primaryScreen == screen) {
+                    m_primaryScreen = m_surfaces.isEmpty() ? nullptr : m_surfaces.constBegin().key();
+                }
+            }
+        });
+
+        win->show();
+        return true;
+    }
+
+    void detachScreen(QScreen *screen)
+    {
+        if (!screen) {
+            return;
+        }
+        QQuickWindow *win = m_surfaces.take(screen);
+        if (m_primaryScreen == screen) {
+            m_primaryScreen = m_surfaces.isEmpty() ? nullptr : m_surfaces.constBegin().key();
+        }
+        if (win) {
+            win->close();
+            win->deleteLater();
+        }
+    }
+
+    QQmlComponent m_component;
+    QVariantMap m_baseHostOptions;
+    QHash<QScreen *, QQuickWindow *> m_surfaces;
+    QScreen *m_primaryScreen = nullptr;
+};
+#endif
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    if (wantsLayerShellBackendArg(argc, argv)
+        && !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        && (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("xcb"))) {
+        qputenv("QT_QPA_PLATFORM", "wayland");
+    }
+
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("ascii-wallpaper-host"));
     QCoreApplication::setApplicationVersion(QStringLiteral("2.0.0"));
@@ -197,13 +376,13 @@ int main(int argc, char **argv)
     installUnixSignalHandlers(app);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Standalone GPU-accelerated ASCII video wallpaper host (Phase 2: window backend)"));
+    parser.setApplicationDescription(QStringLiteral("Standalone GPU-accelerated ASCII video wallpaper host (window and layer-shell backends)"));
     parser.addHelpOption();
     parser.addVersionOption();
 
     QCommandLineOption backendOpt(
         QStringLiteral("backend"),
-        QStringLiteral("Desktop surface backend (currently supported: window)"),
+        QStringLiteral("Desktop surface backend (supported: window, layer-shell)"),
         QStringLiteral("name"),
         QStringLiteral("window")
     );
@@ -252,11 +431,26 @@ int main(int argc, char **argv)
     parser.process(app);
 
     const QString backend = parser.value(backendOpt).trimmed().toLower();
-    if (backend != QLatin1String("window")) {
+    if (backend != QLatin1String("window") && backend != QLatin1String("layer-shell")) {
         std::fprintf(stderr,
-                     "[ascii-wallpaper-host] ERROR: Backend '%s' is not implemented in Phase 2. Supported backend: window\n",
+                     "[ascii-wallpaper-host] ERROR: Backend '%s' is not implemented. Supported backends: window, layer-shell\n",
                      qPrintable(backend));
         return 2;
+    }
+
+    if (backend == QLatin1String("layer-shell")) {
+#ifndef ASCII_HAVE_LAYERSHELLQT
+        std::fprintf(stderr,
+                     "[ascii-wallpaper-host] ERROR: layer-shell backend requires LayerShellQt, which was not found at build time.\n");
+        return 2;
+#else
+        if (!app.platformName().startsWith(QLatin1String("wayland"))) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: layer-shell backend requires a Wayland session (active Qt platform: '%s').\n",
+                         qPrintable(app.platformName()));
+            return 2;
+        }
+#endif
     }
 
     const DbusOwnershipCheck dbusCheck = determineDbusRole(parser.isSet(clientOpt));
@@ -340,10 +534,6 @@ int main(int argc, char **argv)
     hostOptions.insert(QStringLiteral("overrideCharSize"), charSize);
     hostOptions.insert(QStringLiteral("quitAfterMs"), quitAfterMs);
     hostOptions.insert(QStringLiteral("quitOnError"), true);
-    engine.setInitialProperties({
-        {QStringLiteral("hostOptions"), hostOptions}
-    });
-
     QStringList qmlWarnings;
     QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app, [&qmlWarnings](const QList<QQmlError> &warnings) {
         for (const QQmlError &err : warnings) {
@@ -352,19 +542,37 @@ int main(int argc, char **argv)
         }
     });
 
-    const QUrl mainUrl(QStringLiteral("qrc:/ascii/host/HostWindow.qml"));
-    engine.load(mainUrl);
+    // Verify embedded GPU shader resource is available
+    constexpr auto kEmbeddedShader = ":/qt/qml/org/ascii/luffy/shaders/ascii.frag.qsb";
 
-    if (engine.rootObjects().isEmpty()) {
-        std::fprintf(stderr,
-                     "[ascii-wallpaper-host] ERROR: Failed to load %s.\n"
-                     "Ensure QtQuick, QtMultimedia, and org.ascii.luffy modules are installed correctly.\n",
-                     qPrintable(mainUrl.toString()));
-        return 1;
+#ifdef ASCII_HAVE_LAYERSHELLQT
+    LayerShellController *layerController = nullptr;
+    if (backend == QLatin1String("layer-shell")) {
+        layerController = new LayerShellController(engine, hostOptions, &app);
+        if (!layerController->initialize(app)) {
+            return 1;
+        }
+        if (quitAfterMs > 0) {
+            QTimer::singleShot(quitAfterMs, &app, &QCoreApplication::quit);
+        }
+    } else
+#endif
+    {
+        engine.setInitialProperties({
+            {QStringLiteral("hostOptions"), hostOptions}
+        });
+        const QUrl mainUrl(QStringLiteral("qrc:/ascii/host/HostWindow.qml"));
+        engine.load(mainUrl);
+
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: Failed to load %s.\n"
+                         "Ensure QtQuick, QtMultimedia, and org.ascii.luffy modules are installed correctly.\n",
+                         qPrintable(mainUrl.toString()));
+            return 1;
+        }
     }
 
-    // Verify embedded GPU shader resource is available once org.ascii.luffy module is loaded
-    constexpr auto kEmbeddedShader = ":/qt/qml/org/ascii/luffy/shaders/ascii.frag.qsb";
     if (!QFileInfo::exists(QString::fromLatin1(kEmbeddedShader))) {
         std::fprintf(stderr,
                      "[ascii-wallpaper-host] ERROR: Embedded GPU shader resource '%s' is missing.\n"

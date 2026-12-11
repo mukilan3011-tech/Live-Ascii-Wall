@@ -20,6 +20,7 @@ from backends import (  # noqa: E402
     BackendError,
     BackendUnsupportedError,
     DesktopBackend,
+    HyprlandBackend,
     Plasma6Backend,
 )
 from desktop_env import (  # noqa: E402
@@ -32,9 +33,10 @@ from desktop_env import (  # noqa: E402
 
 IMPLEMENTED_BACKENDS: dict[str, type[DesktopBackend]] = {
     "plasma6": Plasma6Backend,
+    "hyprland": HyprlandBackend,
 }
 
-PLANNED_BACKENDS = ("hyprland", "gnome", "xfce", "cinnamon", "cosmic")
+PLANNED_BACKENDS = ("gnome", "xfce", "cinnamon", "cosmic")
 
 
 def select_backend(
@@ -71,19 +73,19 @@ def select_backend(
         f"(XDG_CURRENT_DESKTOP='{env_info.raw_xdg_current_desktop}', "
         f"XDG_SESSION_TYPE='{env_info.session_type}', "
         f"distro='{distro.pretty_name}'). "
-        f"Supported backend in Phase 3A: plasma6. Pass '--backend <name>' to override for testing."
+        f"Supported backends: {', '.join(IMPLEMENTED_BACKENDS)}. Pass '--backend <name>' to override for testing."
     )
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="wallpaper_ctl.py",
-        description="Unified ASCII Live Wallpaper backend dispatcher (Phase 3A).",
+        description="Unified ASCII Live Wallpaper backend dispatcher.",
     )
     p.add_argument(
         "--backend",
         default=None,
-        choices=("auto", "plasma6", *PLANNED_BACKENDS),
+        choices=("auto", "plasma6", "hyprland", *PLANNED_BACKENDS),
         help="Explicit backend override (default: auto-detect).",
     )
     sub = p.add_subparsers(dest="command", required=True)
@@ -163,7 +165,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif isinstance(backend, Plasma6Backend):
                 backend.print_status()
             else:
-                print(json.dumps(backend.status(), indent=2))
+                st = backend.status()
+                details = st.get("details") or {}
+                print(f"Backend        : {st['backend']}")
+                print(f"State          : {details.get('state', 'unknown')} (active={st['active']}, paused={st['paused']})")
+                print(f"LayerShellQt   : {details.get('layer_shell_supported')}")
+                if details.get("pids"):
+                    print(f"Host PID(s)    : {', '.join(str(p) for p in details['pids'])}")
+                if st.get("screens"):
+                    print(f"Monitors ({len(st['screens'])})   :")
+                    for m in st["screens"]:
+                        print(f"  - {m.get('name', '?')}: {m.get('width', '?')}x{m.get('height', '?')} scale={m.get('scale', '?')}")
+                if details.get("monitor_query_note"):
+                    print(f"Monitor note   : {details['monitor_query_note']}")
+                if details.get("error"):
+                    print(f"Error          : {details['error']}")
             return 0
 
         if args.command == "backup":
@@ -211,16 +227,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.json:
                     print(json.dumps(st, indent=2))
                 else:
-                    live_str = "unknown" if st["live_active"] is None else str(st["live_active"])
+                    live_str = "unknown" if st.get("live_active") is None else str(st["live_active"])
                     print(f"Backend        : {st['backend']}")
                     print(f"Mechanism      : {st['mechanism']} (independent={st['independent_autostart']})")
-                    print(f"Persistence    : {'enabled' if st['persisted'] else 'disabled'} (live_active={live_str})")
-                    if st.get("live_query_note"):
-                        print(f"Live query     : {st['live_query_note']}")
-                    print(
-                        f"Plasma env     : {'present' if st['env_script_present'] else 'missing'} "
-                        f"(managed={st['env_script_managed']})"
-                    )
+                    if st["backend"] == "plasma6":
+                        print(f"Persistence    : {'enabled' if st['persisted'] else 'disabled'} (live_active={live_str})")
+                        if st.get("live_query_note"):
+                            print(f"Live query     : {st['live_query_note']}")
+                        print(
+                            f"Plasma env     : {'present' if st['env_script_present'] else 'missing'} "
+                            f"(managed={st['env_script_managed']})"
+                        )
+                    else:
+                        print(f"Autostart      : {'enabled' if st['enabled'] else 'disabled'}")
+                        if "hypr_conf_path" in st:
+                            print(
+                                f"Hypr config    : sourced={st['hypr_conf_sourced']} "
+                                f"({st['hypr_conf_path']})"
+                            )
+                            print(
+                                f"Include file   : {'present' if st['include_file_present'] else 'missing'} "
+                                f"(managed={st['include_file_managed']}, {st['include_file_path']})"
+                            )
                     print(
                         f"External units : systemd={st['systemd_unit_present']}, "
                         f"xdg_autostart={st['xdg_autostart_present']}"

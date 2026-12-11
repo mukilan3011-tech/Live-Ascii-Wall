@@ -16,7 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import wallpaper_ctl  # noqa: E402
-from backends import BackendUnsupportedError, Plasma6Backend  # noqa: E402
+from backends import BackendUnsupportedError, HyprlandBackend, Plasma6Backend  # noqa: E402
 
 
 class TestBackendSelectionAndDispatch(unittest.TestCase):
@@ -34,12 +34,30 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             self.assertEqual(distro.id, "arch")
             self.assertEqual(env_info.desktop, "plasma6")
 
+    def test_selects_hyprland_for_hyprland_wayland(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            os_rel = Path(d) / "os-release"
+            os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
+
+            backend, distro, env_info = wallpaper_ctl.select_backend(
+                env={
+                    "XDG_CURRENT_DESKTOP": "Hyprland",
+                    "HYPRLAND_INSTANCE_SIGNATURE": "sig1",
+                    "WAYLAND_DISPLAY": "wayland-1",
+                },
+                os_release_path=os_rel,
+                running_processes={"Hyprland"},
+            )
+            self.assertIsInstance(backend, HyprlandBackend)
+            self.assertEqual(distro.id, "arch")
+            self.assertEqual(env_info.desktop, "hyprland")
+
     def test_unimplemented_desktops_raise_informative_error(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             os_rel = Path(d) / "os-release"
             os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
 
-            for de in ("hyprland", "gnome", "xfce", "cinnamon", "cosmic"):
+            for de in ("gnome", "xfce", "cinnamon", "cosmic"):
                 with self.subTest(desktop=de):
                     with self.assertRaises(BackendUnsupportedError) as ctx:
                         wallpaper_ctl.select_backend(
@@ -49,7 +67,6 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
                         )
                     msg = str(ctx.exception)
                     self.assertIn(de, msg)
-                    self.assertIn("Phase 3A", msg)
                     self.assertIn("ascii-wallpaper-host --backend window", msg)
 
     def test_cli_detect_json(self) -> None:
@@ -59,7 +76,8 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
         self.assertEqual(rc, 0)
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["desktop"]["desktop"], "hyprland")
-        self.assertFalse(parsed["compatibility"]["implemented"])
+        self.assertTrue(parsed["compatibility"]["implemented"])
+        self.assertFalse(parsed["compatibility"]["verified"])
 
     def test_cli_dispatches_to_selected_backend(self) -> None:
         fake_backend = mock.MagicMock(spec=Plasma6Backend)

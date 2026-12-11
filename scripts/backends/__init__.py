@@ -9,6 +9,7 @@ from .base import (
     DesktopBackend,
     RestorationError,
 )
+from .hyprland import HyprlandBackend
 from .plasma6 import Plasma6Backend
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "BackendUnsupportedError",
     "BackupMissingError",
     "DesktopBackend",
+    "HyprlandBackend",
     "Plasma6Backend",
     "RestorationError",
 ]
