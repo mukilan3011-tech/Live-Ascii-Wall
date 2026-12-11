@@ -140,6 +140,27 @@ ascii-wallpaper restart
 ascii-wallpaper stop
 ```
 
+### Standalone Window Host
+
+You can also run the shared GPU ASCII rendering engine outside KDE Plasma in a standalone Qt 6 window (`~/.local/bin/ascii-wallpaper-host`):
+
+```bash
+# Launch standalone window using shared ~/.config/ascii-wallpaper/config.json
+ascii-wallpaper-host --backend window
+
+# Override video file, window size, or fullscreen
+ascii-wallpaper-host --backend window --video assets/luffy-h264.mp4 --width 1280 --height 720
+ascii-wallpaper-host --backend window --fullscreen
+```
+
+Window shortcuts: `Esc` or `Q` / `Ctrl+Q` to exit, `Space` to play/pause, `M` to mute/unmute, `F` to toggle fullscreen.
+
+To run the automated standalone smoke test (help, unsupported-backend/invalid-video checks, and 1.5s live window render):
+
+```bash
+./scripts/smoke-test-host.sh
+```
+
 ## 🎛️ CUSTOMIZATION
 
 Right-click your KDE desktop and open:

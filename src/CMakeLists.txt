@@ -19,6 +19,7 @@ if(COMMAND qt_policy)
 endif()
 
 set(QML_USER_INSTALL_DIR "$ENV{HOME}/.local/lib/qt6/qml" CACHE PATH "User-local QML module install path")
+set(BIN_USER_INSTALL_DIR "$ENV{HOME}/.local/bin" CACHE PATH "User-local binary install path")
 set(WALLPAPER_SHADER_INSTALL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../wallpaper/contents/shaders" CACHE PATH "Output directory for compiled .qsb shaders")
 
 qt_add_qml_module(asciiluffyplugin
@@ -129,8 +130,56 @@ target_link_libraries(ascii-render-check PRIVATE
     PkgConfig::LIBAV
 )
 
+set(CMAKE_AUTORCC ON)
+
+add_executable(ascii-wallpaper-host
+    host/main.cpp
+    host/host.qrc
+    AsciiAtlas.h
+    AsciiAtlas.cpp
+    ConfigStore.h
+    ConfigStore.cpp
+)
+
+add_dependencies(ascii-wallpaper-host asciiluffyplugin asciiluffypluginplugin)
+
+target_include_directories(ascii-wallpaper-host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(ascii-wallpaper-host PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::DBus
+    PkgConfig::LIBAV
+)
+
+add_executable(ascii-dbus-test
+    host/dbus_test.cpp
+    AsciiBridge.h
+    AsciiBridge.cpp
+    ConfigStore.h
+    ConfigStore.cpp
+)
+
+target_include_directories(ascii-dbus-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(ascii-dbus-test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+    Qt6::DBus
+)
+
 install(TARGETS asciiluffyplugin asciiluffypluginplugin
     LIBRARY DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/luffy"
+)
+
+install(TARGETS ascii-wallpaper-host
+    RUNTIME DESTINATION "${BIN_USER_INSTALL_DIR}"
 )
 
 install(FILES

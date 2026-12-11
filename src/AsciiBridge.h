@@ -7,9 +7,11 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+class QTimer;
+
 /**
  * Process-wide + DBus-backed live playback & config bridge between:
- *  - Desktop wallpaper instance(s) (Plasma main.qml / future standalone hosts)
+ *  - Desktop wallpaper instance(s) (Plasma main.qml / standalone host)
  *  - Plasma Desktop Settings UI (config.qml)
  *  - Standalone glassmorphism settings window (SettingsWindow.qml)
  *  - Shared JSON configuration store (~/.config/ascii-wallpaper/config.json)
@@ -33,11 +35,15 @@ class AsciiBridge : public QObject
     Q_PROPERTY(int videoWidth READ videoWidth NOTIFY stateChanged)
     Q_PROPERTY(int videoHeight READ videoHeight NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
+    Q_PROPERTY(bool isHost READ isHost NOTIFY dbusStateChanged)
+    Q_PROPERTY(bool dbusRegistered READ dbusRegistered NOTIFY dbusStateChanged)
+    Q_PROPERTY(QString dbusError READ dbusError NOTIFY dbusStateChanged)
     Q_PROPERTY(QString configFilePath READ configFilePath CONSTANT)
     Q_PROPERTY(QVariantMap sharedConfig READ loadConfig NOTIFY configChanged)
 
 public:
     explicit AsciiBridge(QObject *parent = nullptr);
+    ~AsciiBridge() override;
 
     bool playing() const { return m_playing; }
     bool paused() const { return m_paused; }
@@ -51,9 +57,15 @@ public:
     int videoWidth() const { return m_videoWidth; }
     int videoHeight() const { return m_videoHeight; }
     QString errorText() const { return m_errorText; }
+    bool isHost() const { return m_isHost; }
+    bool dbusRegistered() const { return m_dbusRegistered; }
+    QString dbusError() const { return m_dbusError; }
 
-    // Called by main.qml (desktop wallpaper) to publish live playback telemetry
-    Q_INVOKABLE void registerHost(bool isHost);
+    // Explicit host/client lifecycle management
+    Q_INVOKABLE bool registerHost(bool isHost);
+    Q_INVOKABLE void unregisterHost();
+
+    // Called by active wallpaper host to publish live playback telemetry
     Q_INVOKABLE void reportTelemetry(bool playing, bool paused, bool stopped,
                                          qint64 posMs, qint64 durMs,
                                          double volume, bool muted, bool loopPlayback,
@@ -86,8 +98,9 @@ signals:
     void stateChanged();
     void positionChanged();
     void configChanged();
+    void dbusStateChanged();
 
-    // Commands consumed by wallpaper main.qml
+    // Commands consumed by active wallpaper host
     void playRequested();
     void pauseRequested();
     void togglePlayPauseRequested();
@@ -98,12 +111,18 @@ signals:
     void loopRequested(bool loop);
 
 private:
-    void setupDbus();
+    void cleanupDbus();
     void sendDbusCommand(const QString &method, const QVariantList &args = {});
     void pollDbusState();
+    void setDbusError(const QString &err);
 
     bool m_isHost = false;
+    bool m_dbusObjectRegistered = false;
     bool m_dbusRegistered = false;
+    int m_hostCount = 0;
+    QString m_dbusError;
+    QTimer *m_pollTimer = nullptr;
+
     bool m_playing = false;
     bool m_paused = false;
     bool m_stopped = false;

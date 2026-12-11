@@ -1,5 +1,6 @@
 #include "AsciiAtlas.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -186,6 +187,11 @@ QUrl AsciiAtlas::defaultVideoUrl() const
         + QStringLiteral("/ascii-wallpaper/luffy-h264.mp4");
     if (QFileInfo::exists(dataPath)) {
         return QUrl::fromLocalFile(dataPath);
+    }
+    const QString localFallback = QCoreApplication::applicationDirPath()
+        + QStringLiteral("/../assets/luffy-h264.mp4");
+    if (QFileInfo::exists(localFallback)) {
+        return QUrl::fromLocalFile(QFileInfo(localFallback).canonicalFilePath());
     }
     return QUrl();
 }

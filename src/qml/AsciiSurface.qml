@@ -368,7 +368,9 @@ Item {
 
     Component.onCompleted: {
         if (bridgeHost) {
-            AsciiBridge.registerHost(true)
+            if (!AsciiBridge.registerHost(true) && AsciiBridge.dbusError.length > 0) {
+                console.warn("org.ascii.luffy D-Bus host registration failed:", AsciiBridge.dbusError)
+            }
         }
         if (syncBridgeConfig) {
             applyConfigMap(AsciiBridge.loadConfig())
@@ -378,5 +380,11 @@ Item {
             mediaPlayer.play()
         }
         publishTelemetry()
+    }
+
+    Component.onDestruction: {
+        if (bridgeHost) {
+            AsciiBridge.unregisterHost()
+        }
     }
 }

@@ -158,6 +158,7 @@ log "[5/7] Verifying installed files and GPU shader..."
 [[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/contents/shaders/ascii.frag.qsb" ]] || fail "Compiled shader ascii.frag.qsb missing after install."
 [[ -f "${QML_INSTALL_DIR}/qmldir" ]] || fail "QML module qmldir missing after install."
 [[ -f "${QML_INSTALL_DIR}/libasciiluffypluginplugin.so" ]] || fail "QML plugin shared library missing after install."
+[[ -x "${HOME}/.local/bin/ascii-wallpaper-host" ]] || fail "Standalone host binary missing after install."
 
 kpackagetool6 --type Plasma/Wallpaper --list | grep -q "$PLUGIN_ID" || fail "kpackagetool6 did not list $PLUGIN_ID."
 

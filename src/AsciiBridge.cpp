@@ -1,15 +1,19 @@
 #include "AsciiBridge.h"
 
+#include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusError>
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
 #include <QTimer>
 
 #include <algorithm>
+#include <cstdio>
 
 namespace {
 constexpr auto kServiceName = "org.ascii.luffy.Control";
@@ -22,40 +26,170 @@ AsciiBridge::AsciiBridge(QObject *parent)
     , m_configStore(this)
 {
     connect(&m_configStore, &ConfigStore::configFileChanged, this, &AsciiBridge::configChanged);
-    setupDbus();
-}
-
-void AsciiBridge::setupDbus()
-{
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
-        return;
-
-    // Only register object path; if service is owned by plasmashell, standalone window acts as DBus client.
-    bus.registerObject(
-        QString::fromLatin1(kObjectPath),
-        this,
-        QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSignals
-    );
-}
-
-void AsciiBridge::registerHost(bool isHost)
-{
-    m_isHost = isHost;
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
-        return;
-
-    if (isHost && !m_dbusRegistered) {
-        m_dbusRegistered = bus.registerService(QString::fromLatin1(kServiceName));
-    } else if (!isHost) {
-        // Standalone client periodically refreshes telemetry from host when not in-process
-        auto *timer = new QTimer(this);
-        timer->setInterval(250);
-        connect(timer, &QTimer::timeout, this, &AsciiBridge::pollDbusState);
-        timer->start();
-        pollDbusState();
+    if (QCoreApplication *app = QCoreApplication::instance()) {
+        connect(app, &QCoreApplication::aboutToQuit, this, &AsciiBridge::cleanupDbus);
     }
+}
+
+AsciiBridge::~AsciiBridge()
+{
+    cleanupDbus();
+}
+
+void AsciiBridge::setDbusError(const QString &err)
+{
+    if (m_dbusError != err) {
+        m_dbusError = err;
+        emit dbusStateChanged();
+    }
+}
+
+void AsciiBridge::cleanupDbus()
+{
+    if (m_pollTimer) {
+        m_pollTimer->stop();
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        if (m_dbusObjectRegistered) {
+            bus.unregisterObject(QString::fromLatin1(kObjectPath));
+            m_dbusObjectRegistered = false;
+        }
+        if (m_dbusRegistered) {
+            bus.unregisterService(QString::fromLatin1(kServiceName));
+            m_dbusRegistered = false;
+        }
+    } else {
+        m_dbusObjectRegistered = false;
+        m_dbusRegistered = false;
+    }
+
+    m_hostCount = 0;
+    if (m_isHost) {
+        m_isHost = false;
+        emit dbusStateChanged();
+    }
+}
+
+bool AsciiBridge::registerHost(bool isHost)
+{
+    QDBusConnection bus = QDBusConnection::sessionBus();
+
+    if (isHost) {
+        if (m_pollTimer && m_pollTimer->isActive()) {
+            m_pollTimer->stop();
+        }
+
+        // Idempotent for multi-monitor hosts inside the same process
+        if (m_isHost && m_dbusRegistered && m_dbusObjectRegistered) {
+            ++m_hostCount;
+            setDbusError(QString());
+            return true;
+        }
+
+        if (!bus.isConnected()) {
+            const QString err = QStringLiteral("Session D-Bus is not connected; cannot register '%1'.")
+                .arg(QString::fromLatin1(kServiceName));
+            std::fprintf(stderr, "[AsciiBridge] ERROR: %s\n", qPrintable(err));
+            m_isHost = false;
+            m_dbusRegistered = false;
+            m_dbusObjectRegistered = false;
+            m_dbusError = err;
+            emit dbusStateChanged();
+            return false;
+        }
+
+        if (!bus.registerService(QString::fromLatin1(kServiceName))) {
+            uint ownerPid = 0;
+            if (QDBusConnectionInterface *iface = bus.interface()) {
+                QDBusReply<uint> pidReply = iface->servicePid(QString::fromLatin1(kServiceName));
+                if (pidReply.isValid()) {
+                    ownerPid = pidReply.value();
+                }
+            }
+            const QString dbusErrMsg = bus.lastError().isValid() ? bus.lastError().message() : QString();
+            QString err = QStringLiteral("Failed to register D-Bus service '%1'").arg(QString::fromLatin1(kServiceName));
+            if (ownerPid > 0) {
+                err += QStringLiteral(" (already owned by PID %1)").arg(ownerPid);
+            }
+            if (!dbusErrMsg.isEmpty()) {
+                err += QStringLiteral(": %1").arg(dbusErrMsg);
+            }
+            std::fprintf(stderr, "[AsciiBridge] ERROR: %s\n", qPrintable(err));
+
+            m_isHost = false;
+            m_dbusRegistered = false;
+            m_dbusObjectRegistered = false;
+            m_hostCount = 0;
+            m_dbusError = err;
+            emit dbusStateChanged();
+            return false;
+        }
+
+        if (!m_dbusObjectRegistered) {
+            m_dbusObjectRegistered = bus.registerObject(
+                QString::fromLatin1(kObjectPath),
+                this,
+                QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSignals
+            );
+            if (!m_dbusObjectRegistered) {
+                bus.unregisterService(QString::fromLatin1(kServiceName));
+                const QString err = QStringLiteral("Failed to register D-Bus object '%1' on '%2'.")
+                    .arg(QString::fromLatin1(kObjectPath), QString::fromLatin1(kServiceName));
+                std::fprintf(stderr, "[AsciiBridge] ERROR: %s\n", qPrintable(err));
+                m_isHost = false;
+                m_dbusRegistered = false;
+                m_hostCount = 0;
+                m_dbusError = err;
+                emit dbusStateChanged();
+                return false;
+            }
+        }
+
+        m_dbusRegistered = true;
+        m_isHost = true;
+        m_hostCount = 1;
+        m_dbusError.clear();
+        emit dbusStateChanged();
+        return true;
+    }
+
+    // Client mode: release host ownership if previously held, and reuse a single poll timer
+    if (m_isHost || m_dbusRegistered || m_dbusObjectRegistered) {
+        cleanupDbus();
+    }
+    m_isHost = false;
+    setDbusError(QString());
+
+    if (!bus.isConnected()) {
+        setDbusError(QStringLiteral("Session D-Bus is not connected."));
+        return false;
+    }
+
+    if (!m_pollTimer) {
+        m_pollTimer = new QTimer(this);
+        m_pollTimer->setInterval(250);
+        connect(m_pollTimer, &QTimer::timeout, this, &AsciiBridge::pollDbusState);
+    }
+    if (!m_pollTimer->isActive()) {
+        m_pollTimer->start();
+    }
+    pollDbusState();
+    emit dbusStateChanged();
+    return true;
+}
+
+void AsciiBridge::unregisterHost()
+{
+    if (!m_isHost) {
+        return;
+    }
+    if (m_hostCount > 1) {
+        --m_hostCount;
+        return;
+    }
+    cleanupDbus();
 }
 
 void AsciiBridge::pollDbusState()
@@ -117,6 +251,9 @@ void AsciiBridge::reportTelemetry(bool playing, bool paused, bool stopped,
                                   const QString &videoPath, int vw, int vh,
                                   const QString &errorText)
 {
+    if (!m_isHost)
+        return;
+
     bool changed = false;
     auto upd = [&](auto &field, const auto &val) {
         if (field != val) {
@@ -148,6 +285,9 @@ void AsciiBridge::reportTelemetry(bool playing, bool paused, bool stopped,
 
 void AsciiBridge::reportPosition(qint64 posMs, qint64 durMs)
 {
+    if (!m_isHost)
+        return;
+
     if (m_durationMs != durMs) {
         m_durationMs = durMs;
         emit stateChanged();
@@ -161,8 +301,21 @@ void AsciiBridge::reportPosition(qint64 posMs, qint64 durMs)
 void AsciiBridge::sendDbusCommand(const QString &method, const QVariantList &args)
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
+    if (!bus.isConnected()) {
+        setDbusError(QStringLiteral("Session D-Bus is not connected; cannot send '%1'.").arg(method));
         return;
+    }
+
+    if (QDBusConnectionInterface *iface = bus.interface()) {
+        if (!iface->isServiceRegistered(QString::fromLatin1(kServiceName))) {
+            const QString err = QStringLiteral("No active host owns '%1'; '%2' ignored.")
+                .arg(QString::fromLatin1(kServiceName), method);
+            setDbusError(err);
+            std::fprintf(stderr, "[AsciiBridge] WARNING: %s\n", qPrintable(err));
+            return;
+        }
+    }
+
     QDBusMessage msg = QDBusMessage::createMethodCall(
         QString::fromLatin1(kServiceName),
         QString::fromLatin1(kObjectPath),
@@ -175,7 +328,7 @@ void AsciiBridge::sendDbusCommand(const QString &method, const QVariantList &arg
 
 void AsciiBridge::play()
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit playRequested();
     } else {
         sendDbusCommand(QStringLiteral("play"));
@@ -184,7 +337,7 @@ void AsciiBridge::play()
 
 void AsciiBridge::pause()
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit pauseRequested();
     } else {
         sendDbusCommand(QStringLiteral("pause"));
@@ -193,7 +346,7 @@ void AsciiBridge::pause()
 
 void AsciiBridge::togglePlayPause()
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit togglePlayPauseRequested();
     } else {
         sendDbusCommand(QStringLiteral("togglePlayPause"));
@@ -202,7 +355,7 @@ void AsciiBridge::togglePlayPause()
 
 void AsciiBridge::stop()
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit stopRequested();
     } else {
         sendDbusCommand(QStringLiteral("stop"));
@@ -212,7 +365,7 @@ void AsciiBridge::stop()
 void AsciiBridge::seek(qint64 posMs)
 {
     const qint64 clamped = std::max<qint64>(0, posMs);
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit seekRequested(clamped);
     } else {
         sendDbusCommand(QStringLiteral("seek"), {QVariant::fromValue(clamped)});
@@ -222,7 +375,7 @@ void AsciiBridge::seek(qint64 posMs)
 void AsciiBridge::setVolume(double volume)
 {
     const double clamped = std::clamp(volume, 0.0, 1.0);
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit volumeRequested(clamped);
     } else {
         sendDbusCommand(QStringLiteral("setVolume"), {clamped});
@@ -231,7 +384,7 @@ void AsciiBridge::setVolume(double volume)
 
 void AsciiBridge::setMuted(bool muted)
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit mutedRequested(muted);
     } else {
         sendDbusCommand(QStringLiteral("setMuted"), {muted});
@@ -240,7 +393,7 @@ void AsciiBridge::setMuted(bool muted)
 
 void AsciiBridge::setLoopPlayback(bool loop)
 {
-    if (m_isHost || m_dbusRegistered) {
+    if (m_isHost && m_dbusRegistered) {
         emit loopRequested(loop);
     } else {
         sendDbusCommand(QStringLiteral("setLoopPlayback"), {loop});

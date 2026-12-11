@@ -1,0 +1,87 @@
+#include "AsciiBridge.h"
+
+#include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QTimer>
+
+#include <cstdio>
+
+#define CHECK(cond, msg) \
+    do { \
+        if (!(cond)) { \
+            std::fprintf(stderr, "[ascii-dbus-test] FAIL: %s\n", (msg)); \
+            return 1; \
+        } \
+    } while (false)
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+
+    bool expectConflict = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QLatin1String("--expect-conflict")) {
+            expectConflict = true;
+        }
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    CHECK(bus.isConnected(), "Session D-Bus must be connected for ascii-dbus-test");
+
+    AsciiBridge bridge;
+
+    // 1. Constructor must NOT register /Control or service ownership
+    CHECK(!bridge.isHost(), "Initial isHost must be false");
+    CHECK(!bridge.dbusRegistered(), "Initial dbusRegistered must be false");
+    CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == nullptr,
+          "Constructor must not register /Control");
+
+    // 2. Repeated registerHost(false) must not create duplicate poll timers or claim ownership
+    CHECK(bridge.registerHost(false), "registerHost(false) #1 should succeed");
+    CHECK(bridge.registerHost(false), "registerHost(false) #2 should succeed");
+    CHECK(bridge.registerHost(false), "registerHost(false) #3 should succeed");
+    CHECK(bridge.findChildren<QTimer *>().size() == 1,
+          "Repeated registerHost(false) must reuse a single QTimer");
+    CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == nullptr,
+          "Client mode must not register /Control");
+
+    if (expectConflict) {
+        // 3a. Competing host case: another process owns org.ascii.luffy.Control
+        CHECK(!bridge.registerHost(true), "registerHost(true) must fail when service is already owned");
+        CHECK(!bridge.isHost(), "isHost must remain false on registration failure");
+        CHECK(!bridge.dbusRegistered(), "dbusRegistered must remain false on registration failure");
+        CHECK(!bridge.dbusError().isEmpty(), "dbusError must be populated on registration failure");
+        CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == nullptr,
+              "Failed host registration must not register /Control");
+        std::printf("[ascii-dbus-test] Conflict assertions passed: %s\n", qPrintable(bridge.dbusError()));
+        return 0;
+    }
+
+    // 3b. Solo host case: acquire, multi-monitor refcount, clean release
+    CHECK(bridge.registerHost(true), "registerHost(true) #1 should acquire service");
+    CHECK(bridge.isHost(), "isHost must be true after registerHost(true)");
+    CHECK(bridge.dbusRegistered(), "dbusRegistered must be true");
+    CHECK(bridge.dbusError().isEmpty(), "dbusError must be empty on success");
+    CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == &bridge,
+          "/Control must be registered on active host");
+
+    // Second in-process host (multi-monitor)
+    CHECK(bridge.registerHost(true), "Idempotent registerHost(true) #2 should succeed");
+    bridge.unregisterHost();
+    CHECK(bridge.isHost() && bridge.dbusRegistered(),
+          "Unregistering one of two monitors must keep D-Bus ownership");
+
+    bridge.unregisterHost();
+    CHECK(!bridge.isHost() && !bridge.dbusRegistered(),
+          "Unregistering final monitor must release D-Bus ownership");
+    CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == nullptr,
+          "Unregistering final monitor must unregister /Control");
+    if (QDBusConnectionInterface *iface = bus.interface()) {
+        CHECK(!iface->isServiceRegistered(QStringLiteral("org.ascii.luffy.Control")).value(),
+              "org.ascii.luffy.Control must be released after unregisterHost()");
+    }
+
+    std::printf("[ascii-dbus-test] All standalone AsciiBridge unit assertions passed.\n");
+    return 0;
+}
