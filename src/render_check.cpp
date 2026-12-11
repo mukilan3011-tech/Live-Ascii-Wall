@@ -170,12 +170,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    std::printf("Atlas generated: %s (%dx%d, glyphs=%d, font=%s, aspect=%.3f)\n",
+    std::printf("Atlas generated: %s (%dx%d, glyphs=%d, font=%s, aspect=%.3f, gpu=%s, hwaccel=%s)\n",
                 qPrintable(atlasHelper.atlasUrl().toLocalFile()),
                 atlas.width(), atlas.height(),
                 atlasHelper.glyphCount(),
                 qPrintable(atlasHelper.resolvedFont()),
-                atlasHelper.cellAspect());
+                atlasHelper.cellAspect(),
+                qPrintable(atlasHelper.gpuVendor()),
+                qPrintable(atlasHelper.hwAccelBackend()));
 
     if (!parser.isSet(inputOpt) || !parser.isSet(outputOpt)) {
         return 0;

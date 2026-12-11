@@ -36,7 +36,21 @@ for bin in kpackagetool6 qdbus6 cmake ninja g++ ffmpeg python3; do
 done
 
 QSB_BIN=""
-for candidate in /usr/lib/qt6/bin/qsb /usr/bin/qsb; do
+QSB_CANDIDATES=(
+    /usr/lib/qt6/bin/qsb
+    /usr/lib/qt6/libexec/qsb
+    /usr/lib64/qt6/bin/qsb
+    /usr/lib/x86_64-linux-gnu/qt6/bin/qsb
+    /usr/lib/x86_64-linux-gnu/qt6/libexec/qsb
+    /usr/bin/qsb
+)
+if command -v qtpaths6 >/dev/null 2>&1; then
+    QT_BINS="$(qtpaths6 --query QT_HOST_BINS 2>/dev/null || true)"
+    QT_LIBEXECS="$(qtpaths6 --query QT_HOST_LIBEXECS 2>/dev/null || true)"
+    [[ -n "$QT_BINS" ]] && QSB_CANDIDATES=("${QT_BINS}/qsb" "${QSB_CANDIDATES[@]}")
+    [[ -n "$QT_LIBEXECS" ]] && QSB_CANDIDATES=("${QT_LIBEXECS}/qsb" "${QSB_CANDIDATES[@]}")
+fi
+for candidate in "${QSB_CANDIDATES[@]}"; do
     if [[ -x "$candidate" ]]; then
         QSB_BIN="$candidate"
         break

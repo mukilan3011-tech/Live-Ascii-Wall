@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ConfigStore.h"
+
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
@@ -7,9 +9,10 @@
 
 /**
  * Process-wide + DBus-backed live playback & config bridge between:
- *  - Desktop wallpaper instance(s) (main.qml)
+ *  - Desktop wallpaper instance(s) (Plasma main.qml / future standalone hosts)
  *  - Plasma Desktop Settings UI (config.qml)
  *  - Standalone glassmorphism settings window (SettingsWindow.qml)
+ *  - Shared JSON configuration store (~/.config/ascii-wallpaper/config.json)
  */
 class AsciiBridge : public QObject
 {
@@ -30,6 +33,8 @@ class AsciiBridge : public QObject
     Q_PROPERTY(int videoWidth READ videoWidth NOTIFY stateChanged)
     Q_PROPERTY(int videoHeight READ videoHeight NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
+    Q_PROPERTY(QString configFilePath READ configFilePath CONSTANT)
+    Q_PROPERTY(QVariantMap sharedConfig READ loadConfig NOTIFY configChanged)
 
 public:
     explicit AsciiBridge(QObject *parent = nullptr);
@@ -59,6 +64,13 @@ public:
     Q_INVOKABLE bool applyPlasmaConfig(const QVariantMap &values);
     Q_INVOKABLE QVariantMap readPlasmaConfig();
 
+    // Shared JSON configuration (~/.config/ascii-wallpaper/config.json)
+    QString configFilePath() const { return m_configStore.filePath(); }
+    Q_INVOKABLE QVariantMap defaultConfig() const;
+    Q_INVOKABLE QVariantMap loadConfig() const;
+    Q_INVOKABLE bool saveConfig(const QVariantMap &values);
+    Q_INVOKABLE bool applyConfig(const QVariantMap &values);
+
 public slots:
     // Called by UI controls (config.qml / SettingsWindow.qml) and DBus to control live wallpaper
     void play();
@@ -73,6 +85,7 @@ public slots:
 signals:
     void stateChanged();
     void positionChanged();
+    void configChanged();
 
     // Commands consumed by wallpaper main.qml
     void playRequested();
@@ -103,4 +116,5 @@ private:
     int m_videoWidth = 0;
     int m_videoHeight = 0;
     QString m_errorText;
+    ConfigStore m_configStore;
 };

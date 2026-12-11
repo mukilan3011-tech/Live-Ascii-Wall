@@ -25,14 +25,97 @@ namespace {
 constexpr int kSlotWidth = 36;
 constexpr int kSlotHeight = 68;
 
-void configureVaapiEnvironment()
+struct GpuAccelDetection {
+    QString vendor;
+    QString backend;
+    bool configured = false;
+};
+
+bool hasIntelIhdDriver()
 {
-    if (!qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")) {
+    static const QStringList kDriDirs = {
+        QStringLiteral("/usr/lib/dri"),
+        QStringLiteral("/usr/lib64/dri"),
+        QStringLiteral("/usr/lib/x86_64-linux-gnu/dri"),
+        QStringLiteral("/usr/lib/aarch64-linux-gnu/dri"),
+    };
+    const QByteArray overrideDir = qgetenv("LIBVA_DRIVERS_PATH");
+    if (!overrideDir.isEmpty()) {
+        const QStringList paths = QString::fromLocal8Bit(overrideDir).split(QLatin1Char(':'), Qt::SkipEmptyParts);
+        for (const QString &p : paths) {
+            if (QFileInfo::exists(p + QStringLiteral("/iHD_drv_video.so"))) {
+                return true;
+            }
+        }
+    }
+    for (const QString &dir : kDriDirs) {
+        if (QFileInfo::exists(dir + QStringLiteral("/iHD_drv_video.so"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+GpuAccelDetection configureGpuAcceleration()
+{
+    bool hasIntel = false;
+    bool hasAmd = false;
+    bool hasNvidia = false;
+
+    const QDir drmDir(QStringLiteral("/sys/class/drm"));
+    const QStringList cards = drmDir.entryList({QStringLiteral("card*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &card : cards) {
+        if (card.contains(QLatin1Char('-')))
+            continue;
+        QFile vendorFile(drmDir.filePath(card + QStringLiteral("/device/vendor")));
+        if (!vendorFile.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString vid = QString::fromLatin1(vendorFile.readAll()).trimmed().toLower();
+        if (vid == QLatin1String("0x8086")) {
+            hasIntel = true;
+        } else if (vid == QLatin1String("0x1002")) {
+            hasAmd = true;
+        } else if (vid == QLatin1String("0x10de")) {
+            hasNvidia = true;
+        }
+    }
+
+    QStringList vendors;
+    if (hasIntel) vendors << QStringLiteral("intel");
+    if (hasAmd) vendors << QStringLiteral("amd");
+    if (hasNvidia) vendors << QStringLiteral("nvidia");
+    const QString vendorStr = vendors.isEmpty() ? QStringLiteral("unknown") : vendors.join(QLatin1Char('+'));
+
+    // Respect explicit user overrides first
+    if (qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES") || qEnvironmentVariableIsSet("LIBVA_DRIVER_NAME")) {
+        return {
+            vendorStr,
+            QString::fromLocal8Bit(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")),
+            true
+        };
+    }
+
+    if (hasIntel && !hasAmd) {
         qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "vaapi");
+        if (hasIntelIhdDriver()) {
+            qputenv("LIBVA_DRIVER_NAME", "iHD");
+            return {vendorStr, QStringLiteral("vaapi:iHD"), true};
+        }
+        return {vendorStr, QStringLiteral("vaapi:auto"), true};
     }
-    if (!qEnvironmentVariableIsSet("LIBVA_DRIVER_NAME")) {
-        qputenv("LIBVA_DRIVER_NAME", "iHD");
+
+    if (hasAmd) {
+        // Let Mesa libva auto-select radeonsi instead of forcing Intel iHD
+        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "vaapi");
+        return {vendorStr, QStringLiteral("vaapi:mesa"), true};
     }
+
+    if (hasNvidia) {
+        // Do not force VA-API or iHD on NVIDIA-only hardware; allow FFmpeg/Qt auto-probing
+        return {vendorStr, QStringLiteral("auto"), false};
+    }
+
+    return {vendorStr, QStringLiteral("auto"), false};
 }
 
 QString normalizeLocalPath(const QString &pathOrUrl)
@@ -53,8 +136,10 @@ QString normalizeLocalPath(const QString &pathOrUrl)
 AsciiAtlas::AsciiAtlas(QObject *parent)
     : QObject(parent)
 {
-    configureVaapiEnvironment();
-    m_hwAccelConfigured = true;
+    const GpuAccelDetection accel = configureGpuAcceleration();
+    m_gpuVendor = accel.vendor;
+    m_hwAccelBackend = accel.backend;
+    m_hwAccelConfigured = accel.configured;
     generateAtlas();
 }
 

@@ -19,7 +19,9 @@ constexpr auto kInterfaceName = "org.ascii.luffy.Control";
 
 AsciiBridge::AsciiBridge(QObject *parent)
     : QObject(parent)
+    , m_configStore(this)
 {
+    connect(&m_configStore, &ConfigStore::configFileChanged, this, &AsciiBridge::configChanged);
     setupDbus();
 }
 
@@ -247,6 +249,8 @@ void AsciiBridge::setLoopPlayback(bool loop)
 
 bool AsciiBridge::applyPlasmaConfig(const QVariantMap &values)
 {
+    m_configStore.save(values);
+
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
         return false;
@@ -281,38 +285,61 @@ QVariantMap AsciiBridge::readPlasmaConfig()
 {
     QVariantMap out;
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
-        return out;
+    if (bus.isConnected()) {
+        QDBusInterface plasma(
+            QStringLiteral("org.kde.plasmashell"),
+            QStringLiteral("/PlasmaShell"),
+            QStringLiteral("org.kde.PlasmaShell"),
+            bus
+        );
+        if (plasma.isValid()) {
+            const QString script = QStringLiteral(
+                "var res = {};\n"
+                "for (var d of desktops()) {\n"
+                "    if (d.wallpaperPlugin === 'org.ascii.luffy') {\n"
+                "        d.currentConfigGroup = ['Wallpaper', 'org.ascii.luffy', 'General'];\n"
+                "        var keys = d.configKeys || [];\n"
+                "        for (var i = 0; i < keys.length; i++) { res[keys[i]] = d.readConfig(keys[i]); }\n"
+                "        break;\n"
+                "    }\n"
+                "}\n"
+                "print(JSON.stringify(res));\n"
+            );
 
-    QDBusInterface plasma(
-        QStringLiteral("org.kde.plasmashell"),
-        QStringLiteral("/PlasmaShell"),
-        QStringLiteral("org.kde.PlasmaShell"),
-        bus
-    );
-    if (!plasma.isValid())
-        return out;
+            QDBusReply<QString> reply = plasma.call(QStringLiteral("evaluateScript"), script);
+            if (reply.isValid()) {
+                const QJsonDocument doc = QJsonDocument::fromJson(reply.value().toUtf8());
+                if (doc.isObject()) {
+                    out = doc.object().toVariantMap();
+                }
+            }
+        }
+    }
 
-    const QString script = QStringLiteral(
-        "var res = {};\n"
-        "for (var d of desktops()) {\n"
-        "    if (d.wallpaperPlugin === 'org.ascii.luffy') {\n"
-        "        d.currentConfigGroup = ['Wallpaper', 'org.ascii.luffy', 'General'];\n"
-        "        var keys = d.configKeys || [];\n"
-        "        for (var i = 0; i < keys.length; i++) { res[keys[i]] = d.readConfig(keys[i]); }\n"
-        "        break;\n"
-        "    }\n"
-        "}\n"
-        "print(JSON.stringify(res));\n"
-    );
-
-    QDBusReply<QString> reply = plasma.call(QStringLiteral("evaluateScript"), script);
-    if (!reply.isValid())
-        return out;
-
-    const QJsonDocument doc = QJsonDocument::fromJson(reply.value().toUtf8());
-    if (doc.isObject()) {
-        out = doc.object().toVariantMap();
+    if (out.isEmpty()) {
+        return m_configStore.load();
     }
     return out;
+}
+
+QVariantMap AsciiBridge::defaultConfig() const
+{
+    return m_configStore.defaults();
+}
+
+QVariantMap AsciiBridge::loadConfig() const
+{
+    return m_configStore.load();
+}
+
+bool AsciiBridge::saveConfig(const QVariantMap &values)
+{
+    return m_configStore.save(values);
+}
+
+bool AsciiBridge::applyConfig(const QVariantMap &values)
+{
+    const bool saved = m_configStore.save(values);
+    const bool plasmaOk = applyPlasmaConfig(values);
+    return saved || plasmaOk;
 }

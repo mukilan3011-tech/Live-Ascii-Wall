@@ -15,6 +15,26 @@ from typing import Any
 PLUGIN_ID = "org.ascii.luffy"
 APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
+DEFAULT_CONFIG_FILE = Path.home() / ".config" / "ascii-wallpaper" / "config.json"
+
+
+def sync_shared_config(updates: dict[str, Any]) -> None:
+    """Keep ~/.config/ascii-wallpaper/config.json synchronized without dropping existing keys."""
+    if not updates:
+        return
+    current: dict[str, Any] = {}
+    if DEFAULT_CONFIG_FILE.is_file():
+        try:
+            loaded = json.loads(DEFAULT_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                current = loaded
+        except (OSError, json.JSONDecodeError):
+            current = {}
+    current.update(updates)
+    DEFAULT_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = DEFAULT_CONFIG_FILE.with_suffix(".tmp")
+    tmp_file.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_file, DEFAULT_CONFIG_FILE)
 
 
 def ensure_dbus_env() -> dict[str, str]:
@@ -353,6 +373,7 @@ def cmd_activate(args: argparse.Namespace) -> int:
         lines.append(f"    d.writeConfig({js_val(k)}, {js_val(v)});")
     lines.append("}")
     run_plasma_script("\n".join(lines))
+    sync_shared_config(cfg)
 
     # Verify activation across all desktop screens
     after = query_live_desktops()

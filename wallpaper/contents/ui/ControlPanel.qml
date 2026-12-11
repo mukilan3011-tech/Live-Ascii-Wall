@@ -1,4 +1,3 @@
-pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
@@ -149,9 +148,9 @@ Item {
         Layout.fillWidth: true
         implicitHeight: innerCol.implicitHeight + 28
         radius: 14
-        color: panel.cardFill
+        color: "#BA131826"
         border.width: 1
-        border.color: panel.cardBorder
+        border.color: "#24FFFFFF"
 
         ColumnLayout {
             id: innerCol
@@ -173,14 +172,20 @@ Item {
         property bool primary: false
         signal clicked()
 
+        readonly property color cFill: "#20FFFFFF"
+        readonly property color cHover: "#33FFFFFF"
+        readonly property color cAccent: "#38BDF8"
+        readonly property color cAccentSoft: "#2938BDF8"
+        readonly property color cText: "#F1F5F9"
+
         implicitWidth: btnRow.implicitWidth + 22
         implicitHeight: 34
         radius: 10
         color: btnArea.pressed
             ? (primary ? "#6638BDF8" : "#3DFFFFFF")
             : (btnArea.containsMouse
-                ? (primary || active ? "#4438BDF8" : panel.controlHover)
-                : (primary || active ? panel.accentSoft : panel.controlFill))
+                ? (primary || active ? "#4438BDF8" : cHover)
+                : (primary || active ? cAccentSoft : cFill))
         border.width: 1
         border.color: (primary || active) ? "#8838BDF8" : "#26FFFFFF"
 
@@ -194,13 +199,13 @@ Item {
             QQC2.Label {
                 visible: btnRoot.iconGlyph.length > 0
                 text: btnRoot.iconGlyph
-                color: (btnRoot.primary || btnRoot.active) ? panel.accent : panel.textPrimary
+                color: (btnRoot.primary || btnRoot.active) ? btnRoot.cAccent : btnRoot.cText
                 font.pixelSize: 13
             }
             QQC2.Label {
                 visible: btnRoot.label.length > 0
                 text: btnRoot.label
-                color: panel.textPrimary
+                color: btnRoot.cText
                 font.pixelSize: 12
                 font.weight: Font.Medium
             }
@@ -225,12 +230,16 @@ Item {
         property string displayValue: ""
         signal movedValue(real val)
 
+        readonly property color cAccent: "#38BDF8"
+        readonly property color cTextPrimary: "#F1F5F9"
+        readonly property color cTextSecondary: "#94A3B8"
+
         Layout.fillWidth: true
         spacing: 10
 
         QQC2.Label {
             text: sRow.label
-            color: panel.textSecondary
+            color: sRow.cTextSecondary
             font.pixelSize: 12
             Layout.preferredWidth: 128
         }
@@ -256,7 +265,7 @@ Item {
                     width: sliderCtrl.visualPosition * parent.width
                     height: parent.height
                     radius: 2
-                    color: panel.accent
+                    color: sRow.cAccent
                 }
             }
             handle: Rectangle {
@@ -265,8 +274,8 @@ Item {
                 width: 14
                 height: 14
                 radius: 7
-                color: sliderCtrl.pressed ? panel.accent : "#F8FAFC"
-                border.color: panel.accent
+                color: sliderCtrl.pressed ? sRow.cAccent : "#F8FAFC"
+                border.color: sRow.cAccent
                 border.width: 2
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
@@ -274,7 +283,7 @@ Item {
 
         QQC2.Label {
             text: sRow.displayValue
-            color: panel.textPrimary
+            color: sRow.cTextPrimary
             font.pixelSize: 12
             font.family: "monospace"
             horizontalAlignment: Text.AlignRight
@@ -360,7 +369,11 @@ Item {
                     width: 640
                     height: 360
                     fillMode: VideoOutput.Stretch
-                    endOfStreamPolicy: VideoOutput.KeepLastFrame
+                    Component.onCompleted: {
+                        if ("endOfStreamPolicy" in previewVideoOut) {
+                            previewVideoOut["endOfStreamPolicy"] = 1
+                        }
+                    }
                 }
 
                 ShaderEffectSource {

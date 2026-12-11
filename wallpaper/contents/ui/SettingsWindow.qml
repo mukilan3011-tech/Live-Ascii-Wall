@@ -21,7 +21,7 @@ Window {
         repeat: false
         onTriggered: {
             if (!win.initialized) return
-            AsciiBridge.applyPlasmaConfig({
+            AsciiBridge.applyConfig({
                 VideoPath: panel.videoPath,
                 CharSize: panel.charSize,
                 Density: panel.density,

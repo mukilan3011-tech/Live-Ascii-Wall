@@ -23,6 +23,8 @@ class AsciiAtlas : public QObject
     Q_PROPERTY(QUrl defaultVideoUrl READ defaultVideoUrl CONSTANT)
     Q_PROPERTY(QStringList monospaceFonts READ monospaceFonts CONSTANT)
     Q_PROPERTY(bool hwAccelConfigured READ hwAccelConfigured CONSTANT)
+    Q_PROPERTY(QString gpuVendor READ gpuVendor CONSTANT)
+    Q_PROPERTY(QString hwAccelBackend READ hwAccelBackend CONSTANT)
 
 public:
     explicit AsciiAtlas(QObject *parent = nullptr);
@@ -44,6 +46,8 @@ public:
     QUrl defaultVideoUrl() const;
     QStringList monospaceFonts() const;
     bool hwAccelConfigured() const { return m_hwAccelConfigured; }
+    QString gpuVendor() const { return m_gpuVendor; }
+    QString hwAccelBackend() const { return m_hwAccelBackend; }
 
     Q_INVOKABLE void rebuild();
     Q_INVOKABLE QVariantMap validateVideo(const QString &pathOrUrl) const;
@@ -66,4 +70,6 @@ private:
     QString m_resolvedFont;
     QString m_activeRamp;
     bool m_hwAccelConfigured = false;
+    QString m_gpuVendor;
+    QString m_hwAccelBackend;
 };

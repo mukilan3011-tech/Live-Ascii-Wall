@@ -5,11 +5,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Quick Qml DBus ShaderTools)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Qml DBus ShaderTools)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 
-qt_policy(SET QTP0001 NEW)
+if(COMMAND qt_policy)
+    if(Qt6Core_VERSION VERSION_GREATER_EQUAL "6.5")
+        qt_policy(SET QTP0001 NEW)
+    endif()
+    if(Qt6Core_VERSION VERSION_GREATER_EQUAL "6.8")
+        qt_policy(SET QTP0004 NEW)
+    endif()
+endif()
 
 set(QML_USER_INSTALL_DIR "$ENV{HOME}/.local/lib/qt6/qml" CACHE PATH "User-local QML module install path")
 set(WALLPAPER_SHADER_INSTALL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../wallpaper/contents/shaders" CACHE PATH "Output directory for compiled .qsb shaders")
@@ -23,6 +30,10 @@ qt_add_qml_module(asciiluffyplugin
         AsciiAtlas.cpp
         AsciiBridge.h
         AsciiBridge.cpp
+        ConfigStore.h
+        ConfigStore.cpp
+    QML_FILES
+        qml/AsciiSurface.qml
 )
 
 set_target_properties(asciiluffypluginplugin PROPERTIES
@@ -39,20 +50,61 @@ target_link_libraries(asciiluffyplugin PRIVATE
     PkgConfig::LIBAV
 )
 
-find_program(QT_QSB_EXECUTABLE qsb
-    HINTS
+# Portable Qt Shader Baker (qsb) discovery across Arch, Fedora, Ubuntu, Debian, Mint
+if(TARGET Qt6::qsb)
+    set(QT_QSB_COMMAND "$<TARGET_FILE:Qt6::qsb>")
+    message(STATUS "Using CMake Qt6::qsb target for shader compilation")
+else()
+    set(_qt_qsb_hints
         "${Qt6_DIR}/../../../bin"
+        "${Qt6_DIR}/../../../libexec"
         "/usr/lib/qt6/bin"
+        "/usr/lib/qt6/libexec"
+        "/usr/lib64/qt6/bin"
+        "/usr/lib64/qt6/libexec"
+        "/usr/lib/x86_64-linux-gnu/qt6/bin"
+        "/usr/lib/x86_64-linux-gnu/qt6/libexec"
+        "/usr/lib/aarch64-linux-gnu/qt6/bin"
         "/usr/bin"
-    REQUIRED
+    )
+    find_program(QTPATHS6_EXECUTABLE NAMES qtpaths6 qtpaths)
+    if(QTPATHS6_EXECUTABLE)
+        execute_process(
+            COMMAND "${QTPATHS6_EXECUTABLE}" --query QT_HOST_BINS
+            OUTPUT_VARIABLE _qt_host_bins
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        execute_process(
+            COMMAND "${QTPATHS6_EXECUTABLE}" --query QT_HOST_LIBEXECS
+            OUTPUT_VARIABLE _qt_host_libexecs
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        list(PREPEND _qt_qsb_hints "${_qt_host_bins}" "${_qt_host_libexecs}")
+    endif()
+    find_program(QT_QSB_EXECUTABLE NAMES qsb qsb-qt6 HINTS ${_qt_qsb_hints} REQUIRED)
+    set(QT_QSB_COMMAND "${QT_QSB_EXECUTABLE}")
+    message(STATUS "Using discovered qsb executable: ${QT_QSB_COMMAND}")
+endif()
+
+# Embed compiled shader inside the org.ascii.luffy QML module for AsciiSurface.qml
+qt_add_shaders(asciiluffyplugin "ascii_module_shaders"
+    BATCHABLE
+    PRECOMPILE
+    OPTIMIZED
+    PREFIX "/qt/qml/org/ascii/luffy"
+    FILES
+        "shaders/ascii.frag"
 )
 
+# Also compile standalone .qsb into wallpaper/contents/shaders/ for ControlPanel preview & packaging
 file(MAKE_DIRECTORY "${WALLPAPER_SHADER_INSTALL_DIR}")
 set(COMPILED_FRAG_QSB "${WALLPAPER_SHADER_INSTALL_DIR}/ascii.frag.qsb")
 
 add_custom_command(
     OUTPUT "${COMPILED_FRAG_QSB}"
-    COMMAND "${QT_QSB_EXECUTABLE}"
+    COMMAND "${QT_QSB_COMMAND}"
         --glsl "100 es,120,150,330"
         --hlsl 50
         --msl 12
