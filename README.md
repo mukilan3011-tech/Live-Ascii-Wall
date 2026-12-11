@@ -113,16 +113,27 @@ The installer automatically builds the required components, installs the Plasma 
 
 Control your wallpaper directly from the terminal.
 
-| Command                     | Action                     |
-| :-------------------------- | :------------------------- |
-| `ascii-wallpaper install`   | Install wallpaper and CLI  |
-| `ascii-wallpaper settings`  | Open settings studio       |
-| `ascii-wallpaper start`     | Activate wallpaper         |
-| `ascii-wallpaper stop`      | Restore previous wallpaper |
-| `ascii-wallpaper restart`   | Restart wallpaper          |
-| `ascii-wallpaper status`    | Show live status dashboard |
-| `ascii-wallpaper uninstall` | Uninstall components       |
-| `ascii-wallpaper help`      | Show help screen           |
+| Command                            | Action                              |
+| :--------------------------------- | :---------------------------------- |
+| `ascii-wallpaper install`          | Install wallpaper and CLI           |
+| `ascii-wallpaper settings`         | Open settings studio                |
+| `ascii-wallpaper start`            | Activate wallpaper                  |
+| `ascii-wallpaper stop`             | Restore previous wallpaper          |
+| `ascii-wallpaper restart`          | Restart wallpaper                   |
+| `ascii-wallpaper status`           | Show live status dashboard          |
+| `ascii-wallpaper autostart status` | Inspect Plasma-native persistence   |
+| `ascii-wallpaper uninstall`        | Uninstall safely (keeps user data)  |
+| `ascii-wallpaper help`             | Show help screen                    |
+
+### Plasma 6 Lifecycle & Autostart Behavior
+
+On KDE Plasma 6, Plasma itself saves the active wallpaper plugin (`org.ascii.luffy`) in its containment configuration (`plasma-org.kde.plasma.desktop-appletsrc`) and loads the user-local QML import paths from `~/.config/plasma-workspace/env/ascii-wallpaper.sh` at login.
+
+Because Plasma 6 natively persists the selected wallpaper plugin across logins:
+- `ascii-wallpaper start` activates and persists the ASCII wallpaper.
+- `ascii-wallpaper stop` restores the previous wallpaper, which also removes ASCII wallpaper persistence across logins.
+- `ascii-wallpaper restart` reactivates the wallpaper without overwriting your saved previous-wallpaper backup.
+- `ascii-wallpaper autostart status` reports this Plasma-native persistence (`autostart enable` / `disable` explain Plasma's native behavior without creating extra systemd units or XDG autostart `.desktop` files).
 
 ### Quick examples
 
@@ -247,10 +258,14 @@ The installer checks required dependencies before building.
 Want to return to your original desktop?
 
 ```bash
+# Default safe uninstall (restores previous wallpaper and preserves config, data, and backup)
 ascii-wallpaper uninstall
+
+# Deliberate full cleanup (also removes atlas cache, managed asset symlink, backup state, and unmodified default config)
+ascii-wallpaper uninstall --full-cleanup
 ```
 
-The uninstaller restores the previous wallpaper and removes installed components. Your project source files and video assets remain untouched.
+The uninstaller restores the previous wallpaper first (and aborts if restoration fails), verifies ownership before deleting plugin/QML/environment files, preserves user-modified configuration by default, and never touches unrelated KDE configs, startup entries, or your project source files and video assets.
 
 ---
 

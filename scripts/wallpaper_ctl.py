@@ -117,6 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate-restore", help="Verify desktop matches saved previous wallpaper backup.")
     p_val.add_argument("--state-file", default=None)
 
+    p_auto = sub.add_parser("autostart", help="Inspect or explain login persistence / autostart.")
+    p_auto.add_argument("action", nargs="?", default="status", choices=("status", "enable", "disable"))
+    p_auto.add_argument("--json", action="store_true", help="Output autostart status as JSON.")
+
     return p
 
 
@@ -200,6 +204,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print("Restoration validation passed.")
             return 0
+
+        if args.command == "autostart":
+            if args.action == "status":
+                st = backend.autostart_status()
+                if args.json:
+                    print(json.dumps(st, indent=2))
+                else:
+                    live_str = "unknown" if st["live_active"] is None else str(st["live_active"])
+                    print(f"Backend        : {st['backend']}")
+                    print(f"Mechanism      : {st['mechanism']} (independent={st['independent_autostart']})")
+                    print(f"Persistence    : {'enabled' if st['persisted'] else 'disabled'} (live_active={live_str})")
+                    if st.get("live_query_note"):
+                        print(f"Live query     : {st['live_query_note']}")
+                    print(
+                        f"Plasma env     : {'present' if st['env_script_present'] else 'missing'} "
+                        f"(managed={st['env_script_managed']})"
+                    )
+                    print(
+                        f"External units : systemd={st['systemd_unit_present']}, "
+                        f"xdg_autostart={st['xdg_autostart_present']}"
+                    )
+                    print(f"Note           : {st['explanation']}")
+                return 0
+            if args.action == "enable":
+                ok, msg = backend.autostart_enable()
+                print(msg)
+                return 0 if ok else 2
+            if args.action == "disable":
+                ok, msg = backend.autostart_disable()
+                print(msg)
+                return 0 if ok else 2
 
     except BackendUnsupportedError as exc:
         print(f"Error: {exc}", file=sys.stderr)

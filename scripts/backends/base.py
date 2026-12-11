@@ -98,3 +98,15 @@ class DesktopBackend(ABC):
     @abstractmethod
     def validate_restoration(self, state_file: Path | None = None) -> bool:
         """Verify live desktop state matches the saved previous wallpaper backup."""
+
+    @abstractmethod
+    def autostart_status(self) -> dict[str, Any]:
+        """Return structured login-persistence / autostart status dictionary."""
+
+    def autostart_enable(self) -> tuple[bool, str]:
+        """Enable login persistence if independent autostart is supported."""
+        raise BackendUnsupportedError(f"Autostart enable is not supported for backend '{self.name}'.")
+
+    def autostart_disable(self) -> tuple[bool, str]:
+        """Disable login persistence if independent autostart is supported."""
+        raise BackendUnsupportedError(f"Autostart disable is not supported for backend '{self.name}'.")

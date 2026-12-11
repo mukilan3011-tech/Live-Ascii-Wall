@@ -26,9 +26,24 @@ fi
 case "$CMD" in
     install)
         "$SCRIPT_DIR/install.sh"
+        [[ ! -L "$HOME/.local" ]] || { echo "Refusing symlinked directory: $HOME/.local" >&2; exit 1; }
+        [[ ! -L "$HOME/.local/bin" ]] || { echo "Refusing symlinked directory: $HOME/.local/bin" >&2; exit 1; }
         mkdir -p "$HOME/.local/bin"
-        ln -sfn "$SCRIPT_PATH" "$HOME/.local/bin/ascii-wallpaper"
-        echo "ASCII Wallpaper command installed."
+        BIN_LINK="$HOME/.local/bin/ascii-wallpaper"
+        if [[ -e "$BIN_LINK" && ! -L "$BIN_LINK" ]]; then
+            echo "Warning: Preserving non-symlink file at $BIN_LINK; did not overwrite." >&2
+        elif [[ -L "$BIN_LINK" ]]; then
+            LINK_TARGET="$(readlink -f -- "$BIN_LINK" 2>/dev/null || true)"
+            if [[ "$LINK_TARGET" == "$SCRIPT_PATH" || "$LINK_TARGET" == */scripts/ascii-wallpaper ]]; then
+                ln -sfn "$SCRIPT_PATH" "$BIN_LINK"
+                echo "ASCII Wallpaper command installed."
+            else
+                echo "Warning: Preserving unrelated symlink at $BIN_LINK -> $LINK_TARGET." >&2
+            fi
+        else
+            ln -sfn "$SCRIPT_PATH" "$BIN_LINK"
+            echo "ASCII Wallpaper command installed."
+        fi
         ;;
     settings)
         exec env QT_QUICK_CONTROLS_STYLE=Basic "$SCRIPT_DIR/run.sh" --settings
@@ -45,10 +60,21 @@ case "$CMD" in
     status)
         exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} status "$@"
         ;;
+    autostart)
+        exec python3 "$SCRIPT_DIR/wallpaper_ctl.py" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} autostart "$@"
+        ;;
     uninstall)
-        "$SCRIPT_DIR/uninstall.sh"
-        rm -f "$HOME/.local/bin/ascii-wallpaper"
-        echo "ASCII Wallpaper command removed."
+        "$SCRIPT_DIR/uninstall.sh" "$@"
+        BIN_LINK="$HOME/.local/bin/ascii-wallpaper"
+        if [[ -L "$BIN_LINK" ]]; then
+            LINK_TARGET="$(readlink -f -- "$BIN_LINK" 2>/dev/null || true)"
+            if [[ "$LINK_TARGET" == "$SCRIPT_PATH" ]]; then
+                rm -f "$BIN_LINK"
+                echo "ASCII Wallpaper command removed."
+            else
+                echo "Preserved $BIN_LINK (points to $LINK_TARGET)."
+            fi
+        fi
         ;;
 
 
@@ -91,6 +117,7 @@ case "$CMD" in
         printf "    ${WHITE}stop${RESET}         Restore previous wallpaper\n"
         printf "    ${WHITE}restart${RESET}      Restart ASCII wallpaper\n"
         printf "    ${WHITE}status${RESET}       Show live status dashboard\n"
+        printf "    ${WHITE}autostart${RESET}    Show login persistence status\n"
         printf "    ${WHITE}uninstall${RESET}    Remove installed components\n"
         printf "    ${WHITE}help${RESET}         Display this help screen\n"
 
