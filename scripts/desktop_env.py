@@ -13,8 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
-TARGET_DISTROS = ("arch", "fedora", "ubuntu", "debian", "linuxmint")
-TARGET_DESKTOPS = ("plasma6", "hyprland", "gnome", "xfce", "cinnamon", "cosmic")
+TARGET_DISTROS = ("arch",)
+TARGET_DESKTOPS = ("plasma6",)
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,8 @@ def detect_distro(os_release_path: Path = Path("/etc/os-release")) -> DistroInfo
         family = "fedora"
     elif raw_id in ("linuxmint", "ubuntu", "debian") or "debian" in id_like or "ubuntu" in id_like:
         family = "debian"
+    elif raw_id in ("opensuse-tumbleweed", "opensuse-leap", "opensuse", "sles") or "suse" in id_like or "opensuse" in id_like:
+        family = "suse"
 
     supported = raw_id in TARGET_DISTROS
     return DistroInfo(
@@ -191,8 +193,26 @@ def detect_desktop_env(
         )
 
     hypr_sig = bool(env_map.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip())
-    if hypr_sig or "HYPRLAND" in tokens or "Hyprland" in procs:
-        if any(tok in tokens for tok in ("KDE", "GNOME", "XFCE", "COSMIC")):
+    procs_lower = {p.strip().lower() for p in procs}
+    explicit_non_hypr_tokens = any(
+        tok in tokens for tok in ("COSMIC", "KDE", "PLASMA", "X-CINNAMON", "CINNAMON", "XFCE", "GNOME")
+    )
+    # Recognize XFCE running on Wayland under a wlroots/Hyprland compositor cleanly when XFCE
+    # is the declared desktop session and HYPRLAND is not in XDG desktop tokens.
+    xfce_with_hyprland = (
+        "XFCE" in tokens
+        and "HYPRLAND" not in tokens
+        and session_type == "wayland"
+        and "hyprland" in procs_lower
+        and ("xfce4-session" in procs_lower or not any(tok in tokens for tok in ("KDE", "GNOME", "COSMIC")))
+    )
+    # Active Hyprland tokens or live nested compositor process take precedence; ignore stale
+    # HYPRLAND_INSTANCE_SIGNATURE if XDG_CURRENT_DESKTOP names another DE and Hyprland is not running.
+    if (
+        "HYPRLAND" in tokens
+        or (not xfce_with_hyprland and hypr_sig and ("Hyprland" in procs or not explicit_non_hypr_tokens))
+    ):
+        if explicit_non_hypr_tokens:
             notes.append("Hyprland signature/process detected alongside other XDG desktop tokens.")
         return DesktopEnvInfo(
             desktop="hyprland",
@@ -205,11 +225,14 @@ def detect_desktop_env(
             notes=tuple(notes),
         )
 
-    if "COSMIC" in tokens or "cosmic-comp" in procs:
+    explicit_other_tokens = any(
+        tok in tokens for tok in ("HYPRLAND", "COSMIC", "X-CINNAMON", "CINNAMON", "XFCE", "GNOME")
+    )
+    if "COSMIC" in tokens or ("cosmic-comp" in procs and not explicit_other_tokens):
         return DesktopEnvInfo(
             desktop="cosmic",
             plasma_major=None,
-            session_type=session_type,
+            session_type="wayland" if session_type == "unknown" else session_type,
             compositor="cosmic-comp",
             raw_xdg_current_desktop=raw_current,
             raw_xdg_session_desktop=raw_session,
@@ -219,7 +242,8 @@ def detect_desktop_env(
 
     kde_ver_raw = env_map.get("KDE_SESSION_VERSION", "").strip()
     kde_full = env_map.get("KDE_FULL_SESSION", "").strip().lower() == "true"
-    if "KDE" in tokens or "PLASMA" in tokens or kde_full or "plasmashell" in procs:
+    kde_tokens = "KDE" in tokens or "PLASMA" in tokens
+    if kde_tokens or ((kde_full or "plasmashell" in procs) and not explicit_other_tokens):
         plasma_major: int | None = None
         if kde_ver_raw.isdigit():
             plasma_major = int(kde_ver_raw)
@@ -264,11 +288,30 @@ def detect_desktop_env(
         )
 
     if "XFCE" in tokens or "xfce4-session" in procs or "xfwm4" in procs:
+        xfce_comp = "xfwm4"
+        if session_type == "wayland":
+            if "labwc" in procs_lower:
+                xfce_comp = "labwc"
+            elif "wayfire" in procs_lower:
+                xfce_comp = "wayfire"
+            elif "sway" in procs_lower:
+                xfce_comp = "sway"
+            elif "hyprland" in procs_lower:
+                xfce_comp = "Hyprland"
+            else:
+                xfce_comp = next(
+                    (
+                        comp
+                        for comp in ("weston", "kwin_wayland", "mutter", "gnome-shell", "river", "niri", "cosmic-comp")
+                        if comp in procs_lower
+                    ),
+                    "unknown-wayland",
+                )
         return DesktopEnvInfo(
             desktop="xfce",
             plasma_major=None,
             session_type=session_type,
-            compositor="xfwm4",
+            compositor=xfce_comp,
             raw_xdg_current_desktop=raw_current,
             raw_xdg_session_desktop=raw_session,
             confidence="high" if "XFCE" in tokens else "medium",
@@ -284,6 +327,18 @@ def detect_desktop_env(
             raw_xdg_current_desktop=raw_current,
             raw_xdg_session_desktop=raw_session,
             confidence="high" if "GNOME" in tokens else "medium",
+            notes=tuple(notes),
+        )
+
+    if "Hyprland" in procs:
+        return DesktopEnvInfo(
+            desktop="hyprland",
+            plasma_major=None,
+            session_type="wayland" if session_type == "unknown" else session_type,
+            compositor="Hyprland",
+            raw_xdg_current_desktop=raw_current,
+            raw_xdg_session_desktop=raw_session,
+            confidence="medium",
             notes=tuple(notes),
         )
 
@@ -317,37 +372,23 @@ def assess_compatibility(env_info: DesktopEnvInfo, distro_info: DistroInfo) -> C
             detected=True,
             implemented=True,
             verified=False,
-            status_label="implemented-unverified",
+            status_label="unsupported",
             reason=(
-                f"KDE Plasma 6 backend is implemented, but runtime compatibility on "
-                f"{distro_info.pretty_name} has not yet been live-verified."
+                f"This release supports Arch Linux + KDE Plasma 6 only; "
+                f"{distro_info.pretty_name} is not supported in this release."
             ),
         )
 
-    if de == "hyprland":
-        return CompatibilityInfo(
-            backend="hyprland",
-            detected=True,
-            implemented=True,
-            verified=False,
-            status_label="implemented-unverified",
-            reason=(
-                f"Hyprland backend ({env_info.session_type}, compositor '{env_info.compositor}') is "
-                f"implemented via LayerShellQt, but runtime compatibility in a live Hyprland session "
-                f"has not yet been verified from this environment."
-            ),
-        )
-
-    if de in ("gnome", "xfce", "cinnamon", "cosmic"):
+    if de in ("hyprland", "cosmic", "xfce", "cinnamon", "gnome"):
         return CompatibilityInfo(
             backend=de,
             detected=True,
             implemented=False,
             verified=False,
-            status_label="planned",
+            status_label="unsupported",
             reason=(
-                f"Desktop '{de}' ({env_info.session_type}, compositor '{env_info.compositor}') "
-                f"is detected, but its rendering backend is not implemented yet."
+                f"Desktop environment '{de}' (session '{env_info.session_type}', compositor '{env_info.compositor}') "
+                f"is not supported in this release. This release supports KDE Plasma 6 on Arch Linux only."
             ),
         )
 

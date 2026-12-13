@@ -16,7 +16,10 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import wallpaper_ctl  # noqa: E402
-from backends import BackendUnsupportedError, HyprlandBackend, Plasma6Backend  # noqa: E402
+from backends import (  # noqa: E402
+    BackendUnsupportedError,
+    Plasma6Backend,
+)
 
 
 class TestBackendSelectionAndDispatch(unittest.TestCase):
@@ -34,40 +37,45 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             self.assertEqual(distro.id, "arch")
             self.assertEqual(env_info.desktop, "plasma6")
 
-    def test_selects_hyprland_for_hyprland_wayland(self) -> None:
+    def test_unsupported_desktops_rejected_including_hyprland(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             os_rel = Path(d) / "os-release"
             os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
 
-            backend, distro, env_info = wallpaper_ctl.select_backend(
-                env={
-                    "XDG_CURRENT_DESKTOP": "Hyprland",
-                    "HYPRLAND_INSTANCE_SIGNATURE": "sig1",
-                    "WAYLAND_DISPLAY": "wayland-1",
-                },
-                os_release_path=os_rel,
-                running_processes={"Hyprland"},
-            )
-            self.assertIsInstance(backend, HyprlandBackend)
-            self.assertEqual(distro.id, "arch")
-            self.assertEqual(env_info.desktop, "hyprland")
+            with self.assertRaises(BackendUnsupportedError) as ctx:
+                wallpaper_ctl.select_backend(
+                    env={
+                        "XDG_CURRENT_DESKTOP": "Hyprland",
+                        "HYPRLAND_INSTANCE_SIGNATURE": "sig1",
+                        "WAYLAND_DISPLAY": "wayland-1",
+                    },
+                    os_release_path=os_rel,
+                    running_processes={"Hyprland"},
+                )
+            self.assertIn("hyprland", str(ctx.exception).lower())
+            self.assertIn("plasma6", str(ctx.exception).lower())
 
-    def test_unimplemented_desktops_raise_informative_error(self) -> None:
+    def test_blocked_and_unsupported_sessions_raise_informative_error(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             os_rel = Path(d) / "os-release"
             os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
 
-            for de in ("gnome", "xfce", "cinnamon", "cosmic"):
-                with self.subTest(desktop=de):
-                    with self.assertRaises(BackendUnsupportedError) as ctx:
-                        wallpaper_ctl.select_backend(
-                            override=de,
-                            env={"XDG_SESSION_TYPE": "wayland"},
-                            os_release_path=os_rel,
-                        )
-                    msg = str(ctx.exception)
-                    self.assertIn(de, msg)
-                    self.assertIn("ascii-wallpaper-host --backend window", msg)
+            with self.assertRaises(BackendUnsupportedError) as ctx:
+                wallpaper_ctl.select_backend(
+                    override="gnome",
+                    env={"XDG_SESSION_TYPE": "wayland"},
+                    os_release_path=os_rel,
+                )
+            msg = str(ctx.exception)
+            self.assertIn("gnome", msg.lower())
+            self.assertIn("plasma6", msg.lower())
+
+            with self.assertRaises(BackendUnsupportedError):
+                wallpaper_ctl.select_backend(
+                    override="cinnamon",
+                    env={"XDG_SESSION_TYPE": "wayland"},
+                    os_release_path=os_rel,
+                )
 
     def test_cli_detect_json(self) -> None:
         buf = io.StringIO()
@@ -76,8 +84,9 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
         self.assertEqual(rc, 0)
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["desktop"]["desktop"], "hyprland")
-        self.assertTrue(parsed["compatibility"]["implemented"])
+        self.assertFalse(parsed["compatibility"]["implemented"])
         self.assertFalse(parsed["compatibility"]["verified"])
+        self.assertEqual(parsed["compatibility"]["status_label"], "unsupported")
 
     def test_cli_dispatches_to_selected_backend(self) -> None:
         fake_backend = mock.MagicMock(spec=Plasma6Backend)
@@ -107,11 +116,13 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             fake_backend.validate_restoration.assert_called_once()
 
     def test_cli_returns_exit_code_2_for_unimplemented_backend(self) -> None:
-        err = io.StringIO()
-        with redirect_stderr(err):
-            rc = wallpaper_ctl.main(["--backend", "gnome", "status"])
-        self.assertEqual(rc, 2)
-        self.assertIn("gnome", err.getvalue())
+        for unsupported in ("gnome", "hyprland"):
+            with self.subTest(backend=unsupported):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = wallpaper_ctl.main(["--backend", unsupported, "status"])
+                self.assertEqual(rc, 2)
+                self.assertIn(unsupported, err.getvalue().lower())
 
     def test_ascii_wallpaper_settings_dispatch_unchanged(self) -> None:
         import os
@@ -143,6 +154,23 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(marker.read_text(encoding="utf-8").strip(), "Basic|--settings")
+
+    def test_cli_detect_plasma6_on_arch(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            os_rel = Path(d) / "os-release"
+            os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
+            backend, distro, env_info = wallpaper_ctl.select_backend(
+                env={
+                    "XDG_CURRENT_DESKTOP": "KDE",
+                    "KDE_SESSION_VERSION": "6",
+                    "XDG_SESSION_TYPE": "x11",
+                },
+                os_release_path=os_rel,
+                running_processes={"plasmashell"},
+            )
+            self.assertIsInstance(backend, Plasma6Backend)
+            self.assertEqual(distro.id, "arch")
+            self.assertEqual(env_info.desktop, "plasma6")
 
 
 if __name__ == "__main__":

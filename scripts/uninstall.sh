@@ -125,7 +125,9 @@ for managed_dir in \
     "$CACHE_DIR" \
     "$STATE_DIR" \
     "$CONFIG_DIR" \
-    "$PLASMA_ENV_DIR"
+    "$PLASMA_ENV_DIR" \
+    "${HOME}/.config/autostart" \
+    "${HOME}/.config/hypr"
 do
     assert_safe_under_home "$managed_dir"
 done
@@ -267,11 +269,18 @@ if [[ -d "$QML_INSTALL_DIR" ]]; then
 
         log "Removing verified ASCII-Wallpaper QML module files..."
 
-        rm -f \
+        for qml_file in \
             "$QML_INSTALL_DIR/qmldir" \
             "$QML_INSTALL_DIR/libasciiluffyplugin.so" \
             "$QML_INSTALL_DIR/libasciiluffypluginplugin.so" \
             "$QML_INSTALL_DIR/asciiluffyplugin.qmltypes"
+        do
+            if [[ -f "$qml_file" && ! -L "$qml_file" ]]; then
+                rm -f -- "$qml_file"
+            elif [[ -L "$qml_file" ]]; then
+                warn "Preserving unexpected symlink in QML directory: $qml_file"
+            fi
+        done
 
         if rmdir "$QML_INSTALL_DIR" 2>/dev/null; then
             log "Removed empty QML module directory."
@@ -311,30 +320,87 @@ remove_colon_path() {
 }
 
 revert_systemd_qml_env() {
-    [[ -f "$MANIFEST_FILE" ]] || return 0
+    [[ -f "$MANIFEST_FILE" && ! -L "$MANIFEST_FILE" ]] || return 0
     command -v systemctl >/dev/null 2>&1 || return 0
 
     local meta=""
-    meta="$(python3 - "$MANIFEST_FILE" <<'PY' 2>/dev/null || true
+    local err_msg=""
+    meta="$(python3 - "$MANIFEST_FILE" "${HOME}/.local/lib/qt6/qml" <<'PY' 2>&1
 import json, pathlib, sys
+
+manifest_path = pathlib.Path(sys.argv[1])
+expected_qml_dir = pathlib.Path(sys.argv[2])
+if not manifest_path.is_file() or manifest_path.is_symlink():
+    sys.exit(0)
+
 try:
-    data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
 except Exception:
+    print("ERR|Install manifest is malformed JSON; preserving systemd user environment.")
     sys.exit(0)
-if not isinstance(data, dict) or data.get("project") != "ASCII-Wallpaper":
+
+if not isinstance(data, dict):
+    print("ERR|Install manifest must be a JSON object; preserving systemd user environment.")
     sys.exit(0)
+
+if type(data.get("version")) is not int or data.get("version") != 1:
+    print("ERR|Unsupported or missing install manifest version; preserving systemd user environment.")
+    sys.exit(0)
+
+if data.get("project") != "ASCII-Wallpaper":
+    print("ERR|Install manifest belongs to another project; preserving systemd user environment.")
+    sys.exit(0)
+
+if "systemd_env" not in data:
+    sys.exit(0)
+
 se = data.get("systemd_env")
-if not isinstance(se, dict) or not se.get("updated"):
+if not isinstance(se, dict):
+    print("ERR|Invalid systemd_env block in install manifest; preserving systemd user environment.")
     sys.exit(0)
+
+updated = se.get("updated")
+had1_val = se.get("qml_import_had_dir")
+had2_val = se.get("qml2_import_had_dir")
+if type(updated) is not bool or type(had1_val) is not bool or type(had2_val) is not bool:
+    print("ERR|Non-boolean systemd_env flags in install manifest; preserving systemd user environment.")
+    sys.exit(0)
+
+if not updated:
+    sys.exit(0)
+
 qml_dir = se.get("qml_dir", "")
-if not isinstance(qml_dir, str) or not qml_dir or "\n" in qml_dir:
+if (
+    not isinstance(qml_dir, str)
+    or not qml_dir
+    or "\n" in qml_dir
+    or "\x00" in qml_dir
+    or ".." in pathlib.PurePosixPath(qml_dir).parts
+):
+    print("ERR|Invalid qml_dir in install manifest; preserving systemd user environment.")
     sys.exit(0)
-had1 = "1" if se.get("qml_import_had_dir") else "0"
-had2 = "1" if se.get("qml2_import_had_dir") else "0"
-print(f"{had1}|{had2}|{qml_dir}")
+
+try:
+    if pathlib.Path(qml_dir).resolve() != expected_qml_dir.resolve():
+        print(f"ERR|Unexpected qml_dir '{qml_dir}' in install manifest; preserving systemd user environment.")
+        sys.exit(0)
+except OSError:
+    print("ERR|Could not resolve qml_dir in install manifest; preserving systemd user environment.")
+    sys.exit(0)
+
+had1 = "1" if had1_val else "0"
+had2 = "1" if had2_val else "0"
+print(f"OK|{had1}|{had2}|{qml_dir}")
 PY
-)"
+)" || true
     [[ -n "$meta" ]] || return 0
+    if [[ "$meta" == ERR\|* ]]; then
+        err_msg="${meta#ERR|}"
+        warn "$err_msg"
+        return 0
+    fi
+    [[ "$meta" == OK\|* ]] || return 0
+    meta="${meta#OK|}"
 
     local had1="${meta%%|*}"
     local rest="${meta#*|}"
@@ -373,12 +439,18 @@ revert_systemd_qml_env
 
 # 7. Verify HOST_BIN ownership via install manifest checksum before removing
 verify_host_bin_manifest() {
-    python3 - "$MANIFEST_FILE" "$HOST_BIN" <<'PY' 2>/dev/null
-import hashlib, json, pathlib, sys
+    python3 - "$MANIFEST_FILE" "$HOST_BIN" "${HOME}/.local/bin/ascii-wallpaper-host" <<'PY' 2>/dev/null
+import hashlib, json, pathlib, re, sys
 
 manifest_path = pathlib.Path(sys.argv[1])
 host_bin = pathlib.Path(sys.argv[2])
-if not manifest_path.is_file() or not host_bin.is_file() or host_bin.is_symlink():
+expected_managed_bin = pathlib.Path(sys.argv[3])
+if (
+    not manifest_path.is_file()
+    or manifest_path.is_symlink()
+    or not host_bin.is_file()
+    or host_bin.is_symlink()
+):
     sys.exit(1)
 
 try:
@@ -386,8 +458,23 @@ try:
 except Exception:
     sys.exit(1)
 
-if not isinstance(data, dict) or data.get("project") != "ASCII-Wallpaper":
+if not isinstance(data, dict):
     sys.exit(1)
+if type(data.get("version")) is not int or data.get("version") != 1:
+    sys.exit(1)
+if data.get("project") != "ASCII-Wallpaper":
+    sys.exit(1)
+
+if "systemd_env" in data:
+    se = data.get("systemd_env")
+    if not isinstance(se, dict):
+        sys.exit(1)
+    if (
+        type(se.get("updated")) is not bool
+        or type(se.get("qml_import_had_dir")) is not bool
+        or type(se.get("qml2_import_had_dir")) is not bool
+    ):
+        sys.exit(1)
 
 entry = data.get("host_bin")
 if not isinstance(entry, dict):
@@ -395,14 +482,50 @@ if not isinstance(entry, dict):
 
 expected_sha = entry.get("sha256")
 expected_path = entry.get("path")
-if not isinstance(expected_sha, str) or len(expected_sha) != 64 or not isinstance(expected_path, str):
+if (
+    not isinstance(expected_sha, str)
+    or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)
+    or not isinstance(expected_path, str)
+    or not expected_path
+    or "\n" in expected_path
+    or "\x00" in expected_path
+    or ".." in pathlib.PurePosixPath(expected_path).parts
+):
     sys.exit(1)
 
-if pathlib.Path(expected_path).resolve() != host_bin.resolve():
+try:
+    resolved_expected = pathlib.Path(expected_path).resolve()
+    resolved_actual = host_bin.resolve()
+    resolved_managed = expected_managed_bin.resolve()
+except OSError:
+    sys.exit(1)
+
+if resolved_expected != resolved_actual or resolved_actual != resolved_managed:
     sys.exit(1)
 
 actual_sha = hashlib.sha256(host_bin.read_bytes()).hexdigest()
 sys.exit(0 if actual_sha == expected_sha else 1)
+PY
+}
+
+manifest_is_valid_owned() {
+    python3 - "$MANIFEST_FILE" <<'PY' 2>/dev/null
+import json, pathlib, sys
+manifest_path = pathlib.Path(sys.argv[1])
+if not manifest_path.is_file() or manifest_path.is_symlink():
+    sys.exit(1)
+try:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+if (
+    isinstance(data, dict)
+    and type(data.get("version")) is int
+    and data.get("version") == 1
+    and data.get("project") == "ASCII-Wallpaper"
+):
+    sys.exit(0)
+sys.exit(1)
 PY
 }
 
@@ -411,13 +534,23 @@ if [[ -e "$HOST_BIN" || -L "$HOST_BIN" ]]; then
         log "Removing verified $HOST_BIN..."
         rm -f "$HOST_BIN"
         rm -f "$MANIFEST_FILE"
+        for leftover_tmp in "$STATE_DIR"/.install-manifest.json.*.tmp; do
+            [[ -f "$leftover_tmp" && ! -L "$leftover_tmp" ]] && rm -f -- "$leftover_tmp"
+        done
         rmdir --ignore-fail-on-non-empty "$STATE_DIR" 2>/dev/null || true
     else
         warn "Preserving $HOST_BIN: ownership could not be verified against $MANIFEST_FILE."
     fi
-elif [[ -f "$MANIFEST_FILE" ]]; then
-    rm -f "$MANIFEST_FILE"
-    rmdir --ignore-fail-on-non-empty "$STATE_DIR" 2>/dev/null || true
+elif [[ -f "$MANIFEST_FILE" && ! -L "$MANIFEST_FILE" ]]; then
+    if manifest_is_valid_owned; then
+        rm -f "$MANIFEST_FILE"
+        for leftover_tmp in "$STATE_DIR"/.install-manifest.json.*.tmp; do
+            [[ -f "$leftover_tmp" && ! -L "$leftover_tmp" ]] && rm -f -- "$leftover_tmp"
+        done
+        rmdir --ignore-fail-on-non-empty "$STATE_DIR" 2>/dev/null || true
+    else
+        warn "Preserving $MANIFEST_FILE: manifest schema or ownership could not be verified."
+    fi
 fi
 
 if [[ -L "$CLI_LINK" ]]; then
@@ -495,6 +628,199 @@ PY
     fi
 fi
 
+# 7b. Remove only verified project-owned standalone XDG autostart and Hyprland autostart entries
+AUTOSTART_DIR="${HOME}/.config/autostart"
+for de_entry in \
+    "ascii-wallpaper-cosmic.desktop" \
+    "ascii-wallpaper-xfce.desktop" \
+    "ascii-wallpaper-cinnamon.desktop" \
+    "ascii-wallpaper-gnome.desktop"
+do
+    desktop_path="${AUTOSTART_DIR}/${de_entry}"
+    if [[ -L "$desktop_path" ]]; then
+        warn "Preserving symlinked autostart file: $desktop_path"
+    elif [[ -f "$desktop_path" ]]; then
+        if grep -Fqx "X-ASCII-Wallpaper-Managed=true" "$desktop_path"; then
+            log "Removing managed XDG autostart entry $desktop_path..."
+            rm -f "$desktop_path"
+        else
+            warn "Preserving $desktop_path: missing project ownership marker."
+        fi
+    fi
+done
+rmdir --ignore-fail-on-non-empty "$AUTOSTART_DIR" 2>/dev/null || true
+
+HYPR_CONF_FILE="${HOME}/.config/hypr/hyprland.conf"
+HYPR_INCLUDE_FILE="${HOME}/.config/hypr/ascii-wallpaper.conf"
+HYPR_CONFIG_SAFE=1
+if [[ -f "$HYPR_CONF_FILE" && ! -L "$HYPR_CONF_FILE" ]] && {
+    grep -Fq "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)" "$HYPR_CONF_FILE" ||
+    grep -Fq "# END ASCII-WALLPAPER AUTOSTART" "$HYPR_CONF_FILE"
+}; then
+    log "Validating and removing ASCII-Wallpaper autostart block from $HYPR_CONF_FILE..."
+    if ! python3 - "$HYPR_CONF_FILE" <<'PY'
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+
+path = pathlib.Path(sys.argv[1])
+begin = "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)"
+end = "# END ASCII-WALLPAPER AUTOSTART"
+separator = "# ASCII-WALLPAPER MANAGED SEPARATOR"
+
+try:
+    original = path.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+except UnicodeError as exc:
+    print(f"Hyprland config is not valid UTF-8; preserving it unchanged: {exc}", file=sys.stderr)
+    sys.exit(2)
+except OSError as exc:
+    print(f"Could not read Hyprland config: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+begin_count = sum(line.strip() == begin for line in lines)
+end_count = sum(line.strip() == end for line in lines)
+if begin_count != end_count or begin_count > 1:
+    print("Malformed or duplicated ASCII-Wallpaper Hyprland markers; preserving config.", file=sys.stderr)
+    sys.exit(2)
+
+out = []
+in_block = False
+for line in lines:
+    marker = line.strip()
+    if marker == begin:
+        if in_block:
+            print("Nested ASCII-Wallpaper Hyprland marker; preserving config.", file=sys.stderr)
+            sys.exit(2)
+        if out and not out[-1].strip():
+            out.pop()
+        in_block = True
+        continue
+    if marker == end:
+        if not in_block:
+            print("Unmatched ASCII-Wallpaper Hyprland end marker; preserving config.", file=sys.stderr)
+            sys.exit(2)
+        in_block = False
+        continue
+    if in_block:
+        continue
+    if marker == separator:
+        if out and out[-1].endswith("\r\n"):
+            out[-1] = out[-1][:-2]
+        elif out and out[-1].endswith("\n"):
+            out[-1] = out[-1][:-1]
+        continue
+    out.append(line)
+
+if in_block:
+    print("Unclosed ASCII-Wallpaper Hyprland marker block; preserving config.", file=sys.stderr)
+    sys.exit(2)
+
+updated = "".join(out)
+if updated == original:
+    sys.exit(0)
+
+mode = stat.S_IMODE(path.stat().st_mode)
+fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    os.chmod(tmp_name, mode)
+    os.replace(tmp_name, path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+    then
+        HYPR_CONFIG_SAFE=0
+        warn "Could not safely update $HYPR_CONF_FILE; preserving the Hyprland config and include file."
+    fi
+fi
+
+if [[ "$HYPR_CONFIG_SAFE" -eq 1 && -f "$HYPR_INCLUDE_FILE" && ! -L "$HYPR_INCLUDE_FILE" ]]; then
+    if grep -Fqx "# Managed by ASCII-Wallpaper (Hyprland autostart)" "$HYPR_INCLUDE_FILE"; then
+        log "Removing only ASCII-Wallpaper-managed entries from $HYPR_INCLUDE_FILE..."
+        if ! python3 - "$HYPR_INCLUDE_FILE" "${HOME}/.local/bin/ascii-wallpaper" "$SCRIPT_DIR/ascii-wallpaper" <<'PY'
+import os
+import pathlib
+import shlex
+import stat
+import sys
+import tempfile
+
+path = pathlib.Path(sys.argv[1])
+expected_cli_paths = {str(pathlib.Path(value)) for value in sys.argv[2:]}
+marker = "# Managed by ASCII-Wallpaper (Hyprland autostart)"
+managed_comment = "# Managed via 'ascii-wallpaper autostart enable|disable'."
+
+try:
+    original = path.read_text(encoding="utf-8")
+except UnicodeError as exc:
+    print(f"Hyprland include is not valid UTF-8; preserving it unchanged: {exc}", file=sys.stderr)
+    sys.exit(2)
+except OSError as exc:
+    print(f"Could not read Hyprland include: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+lines = original.splitlines(keepends=True)
+marker_count = sum(line.rstrip("\r\n") == marker for line in lines)
+if marker_count != 1:
+    print("Duplicate or malformed ASCII-Wallpaper include marker; preserving include file.", file=sys.stderr)
+    sys.exit(2)
+
+out = []
+for line in lines:
+    stripped = line.strip()
+    if line.rstrip("\r\n") == marker or stripped == managed_comment:
+        continue
+
+    if stripped.startswith("exec-once") and "=" in stripped:
+        key, value = stripped.split("=", 1)
+        if key.strip() == "exec-once":
+            try:
+                argv = shlex.split(value.strip())
+            except ValueError:
+                argv = []
+            if len(argv) == 4 and argv[0] in expected_cli_paths and argv[1:] == ["--backend", "hyprland", "start"]:
+                continue
+
+    out.append(line)
+
+updated = "".join(out)
+if updated == original:
+    sys.exit(0)
+
+if not updated.strip():
+    path.unlink()
+    sys.exit(0)
+
+mode = stat.S_IMODE(path.stat().st_mode)
+fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    os.chmod(tmp_name, mode)
+    os.replace(tmp_name, path)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+        then
+            warn "Could not safely update $HYPR_INCLUDE_FILE; preserving it."
+        fi
+    else
+        warn "Preserving $HYPR_INCLUDE_FILE: missing project ownership marker."
+    fi
+fi
+
 # 8. Optional full cleanup vs default preservation of user data/config/backup
 if [[ "$FULL_CLEANUP" -eq 1 ]]; then
     if [[ -d "$CACHE_DIR" ]]; then
@@ -519,13 +845,13 @@ if [[ "$FULL_CLEANUP" -eq 1 ]]; then
     fi
     rmdir --ignore-fail-on-non-empty "$DATA_DIR" 2>/dev/null || true
 
-    if [[ -f "$STATE_FILE" ]]; then
+    if [[ -f "$STATE_FILE" && ! -L "$STATE_FILE" ]]; then
         log "Removing saved previous-wallpaper backup $STATE_FILE..."
         rm -f "$STATE_FILE"
         rmdir --ignore-fail-on-non-empty "$STATE_DIR" 2>/dev/null || true
     fi
 
-    if [[ -f "$CONFIG_FILE" ]]; then
+    if [[ -f "$CONFIG_FILE" && ! -L "$CONFIG_FILE" ]]; then
         # Only remove config.json if it matches pristine installer/default schema without user customization
         if python3 - "$CONFIG_FILE" <<'PY' 2>/dev/null
 import json, sys

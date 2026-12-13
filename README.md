@@ -151,12 +151,12 @@ ascii-wallpaper restart
 ascii-wallpaper stop
 ```
 
-### Standalone Window & Wayland Layer-Shell Host
+### Standalone Host & Desktop Environments
 
-You can also run the shared GPU ASCII rendering engine outside KDE Plasma using `~/.local/bin/ascii-wallpaper-host`:
+You can run the wallpaper through the supported `ascii-wallpaper` CLI on **Arch Linux + KDE Plasma 6**, or preview the renderer in a standalone window:
 
 ```bash
-# Launch standalone window using shared ~/.config/ascii-wallpaper/config.json
+# Launch standalone window preview using shared ~/.config/ascii-wallpaper/config.json
 ascii-wallpaper-host --backend window
 
 # Override video file, window size, or fullscreen
@@ -164,19 +164,17 @@ ascii-wallpaper-host --backend window --video assets/luffy-h264.mp4 --width 1280
 ascii-wallpaper-host --backend window --fullscreen
 ```
 
-#### Hyprland Backend (Wayland Layer Shell via LayerShellQt)
+#### Release Support & Limitations
 
-When built with `LayerShellQt`, `ascii-wallpaper-host --backend layer-shell` attaches an ASCII surface on the Wayland `background` layer for every connected monitor (non-focus-stealing, input-transparent, and dynamic on monitor hotplug). `ascii-wallpaper` selects the `hyprland` backend automatically inside Hyprland, or you can target it with `--backend hyprland`:
+| Platform | Status | Mechanism | Notes |
+| :--- | :--- | :--- | :--- |
+| **Arch Linux + KDE Plasma 6** (Wayland/X11) | **Supported & live-verified** | Native `Plasma/Wallpaper` QML plugin (`org.ascii.luffy`) | Requires `kpackage`, `qt6-tools` (`qdbus6`), `qt6-base`, `qt6-declarative`, `qt6-shadertools`, `qt6-multimedia`, `qt6-multimedia-ffmpeg`, `ffmpeg`, `cmake`, `ninja`, `gcc`, `pkgconf`, `python`. `install.sh` checks missing packages and asks for `[y/N]` approval before running `sudo pacman -S --needed`. |
+| **Standalone Window Preview** | **Supported** | `ascii-wallpaper-host --backend window` | Renders in an application window outside desktop wallpaper layers. |
+| **Other Desktops / Distributions** | **Unsupported in 2.0** | Rejected safely | GNOME, Hyprland, COSMIC, XFCE, Cinnamon, and non-Arch distributions are not supported in this release. |
 
-```bash
-ascii-wallpaper start          # Start LayerShellQt background wallpaper
-ascii-wallpaper status         # Show running state and detected Hyprland monitors
-ascii-wallpaper stop           # Stop owned Hyprland wallpaper host
-ascii-wallpaper autostart enable   # Adds ~/.config/hypr/ascii-wallpaper.conf + source block
-ascii-wallpaper autostart disable  # Removes only ASCII-Wallpaper autostart entries
-```
+> **Recovery:** If anything goes wrong, restore your previous KDE Plasma wallpaper at any time with `ascii-wallpaper stop` or `./scripts/restore-wallpaper.sh`. Uninstalling via `ascii-wallpaper uninstall` restores your previous wallpaper and verifies live Plasma state before removing plugin files, while preserving `~/.config/ascii-wallpaper/config.json` and your previous wallpaper backup by default.
 
-> **Verification status:** Implemented and compile/unit-tested on Arch Linux (KDE Plasma 6 host). Live compositor stacking, monitor hotplug, and input pass-through should be verified directly inside an active Hyprland session.
+> **Test Status:** Live desktop rendering and installation were tested on **Arch Linux + KDE Plasma 6 (Wayland)** with Intel Iris Xe graphics. Plasma X11, AMD, and NVIDIA hardware have not been live-tested in this environment.
 
 Window shortcuts: `Esc` or `Q` / `Ctrl+Q` to exit, `Space` to play/pause, `M` to mute/unmute, `F` to toggle fullscreen.
 

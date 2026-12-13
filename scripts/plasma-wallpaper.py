@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,29 @@ PLUGIN_ID = "org.ascii.luffy"
 APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_CONFIG_FILE = Path.home() / ".config" / "ascii-wallpaper" / "config.json"
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write text without following a predictable temporary path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    tmp_file = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_file, path)
+    except BaseException:
+        try:
+            tmp_file.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def sync_shared_config(updates: dict[str, Any]) -> None:
@@ -31,10 +55,10 @@ def sync_shared_config(updates: dict[str, Any]) -> None:
         except (OSError, json.JSONDecodeError):
             current = {}
     current.update(updates)
-    DEFAULT_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = DEFAULT_CONFIG_FILE.with_suffix(".tmp")
-    tmp_file.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_file, DEFAULT_CONFIG_FILE)
+    atomic_write_text(
+        DEFAULT_CONFIG_FILE,
+        json.dumps(current, indent=2) + "\n",
+    )
 
 
 def ensure_dbus_env() -> dict[str, str]:
@@ -267,10 +291,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
         "version": 1,
         "desktops": entries,
     }
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = state_file.with_suffix(".tmp")
-    tmp_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_file, state_file)
+    atomic_write_text(state_file, json.dumps(payload, indent=2) + "\n")
     print(f"Saved previous wallpaper configuration to {state_file}")
     return 0
 

@@ -1,5 +1,6 @@
 #include "AsciiAtlas.h"
 #include "ConfigStore.h"
+#include "PrimarySurfaceCoordinator.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -13,6 +14,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QLibraryInfo>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -34,6 +36,13 @@
 #include <cstring>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#ifdef ASCII_HAVE_X11_DESKTOP
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/shape.h>
+#endif
 
 namespace {
 
@@ -195,23 +204,245 @@ DbusOwnershipCheck determineDbusRole(bool explicitClient)
     };
 }
 
-bool wantsLayerShellBackendArg(int argc, char **argv)
+bool requestedBackendArgEquals(int argc, char **argv, const char *value)
 {
+    const QString needle = QStringLiteral("--backend=%1").arg(QString::fromLatin1(value));
+    const QByteArray needleBytes = needle.toLatin1();
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!arg)
             continue;
-        if (std::strcmp(arg, "--backend=layer-shell") == 0) {
+        if (std::strcmp(arg, needleBytes.constData()) == 0) {
             return true;
         }
         if (std::strcmp(arg, "--backend") == 0 && (i + 1) < argc && argv[i + 1]) {
-            if (std::strcmp(argv[i + 1], "layer-shell") == 0) {
+            if (std::strcmp(argv[i + 1], value) == 0) {
                 return true;
             }
         }
     }
     return false;
 }
+
+bool wantsLayerShellBackendArg(int argc, char **argv)
+{
+    return requestedBackendArgEquals(argc, argv, "layer-shell");
+}
+
+bool wantsX11DesktopBackendArg(int argc, char **argv)
+{
+    return requestedBackendArgEquals(argc, argv, "x11-desktop");
+}
+
+#if defined(ASCII_HAVE_X11_DESKTOP) || defined(ASCII_HAVE_LAYERSHELLQT)
+static void updateWindowPrimaryState(const QPointer<QQuickWindow> &winPtr, bool isPrimary)
+{
+    QQuickWindow *win = winPtr.data();
+    if (!win) {
+        return;
+    }
+    QVariantMap opts = win->property("hostOptions").toMap();
+    opts.insert(QStringLiteral("primarySurface"), isPrimary);
+    win->setProperty("hostOptions", opts);
+    win->setProperty("primarySurface", isPrimary);
+}
+#endif
+
+#ifdef ASCII_HAVE_X11_DESKTOP
+static void configureX11DesktopWindow(QQuickWindow *win, QScreen *screen)
+{
+    auto *x11App = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QX11Application>() : nullptr;
+    Display *dpy = x11App ? x11App->display() : nullptr;
+    if (!dpy || !win) {
+        return;
+    }
+
+    const Window xwin = static_cast<Window>(win->winId());
+    if (!xwin) {
+        return;
+    }
+
+    const Atom wmTypeAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+    const Atom desktopTypeAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
+    XChangeProperty(
+        dpy,
+        xwin,
+        wmTypeAtom,
+        XA_ATOM,
+        32,
+        PropModeReplace,
+        reinterpret_cast<const unsigned char *>(&desktopTypeAtom),
+        1);
+
+    const Atom wmDesktopAtom = XInternAtom(dpy, "_NET_WM_DESKTOP", False);
+    const unsigned long allDesktops = 0xFFFFFFFFUL;
+    XChangeProperty(
+        dpy,
+        xwin,
+        wmDesktopAtom,
+        XA_CARDINAL,
+        32,
+        PropModeReplace,
+        reinterpret_cast<const unsigned char *>(&allDesktops),
+        1);
+
+    const Atom wmStateAtom = XInternAtom(dpy, "_NET_WM_STATE", False);
+    const Atom stateAtoms[4] = {
+        XInternAtom(dpy, "_NET_WM_STATE_BELOW", False),
+        XInternAtom(dpy, "_NET_WM_STATE_SKIP_TASKBAR", False),
+        XInternAtom(dpy, "_NET_WM_STATE_SKIP_PAGER", False),
+        XInternAtom(dpy, "_NET_WM_STATE_STICKY", False),
+    };
+    XChangeProperty(
+        dpy,
+        xwin,
+        wmStateAtom,
+        XA_ATOM,
+        32,
+        PropModeReplace,
+        reinterpret_cast<const unsigned char *>(stateAtoms),
+        4);
+
+    XWMHints *hints = XAllocWMHints();
+    if (hints) {
+        hints->flags = InputHint;
+        hints->input = False;
+        XSetWMHints(dpy, xwin, hints);
+        XFree(hints);
+    }
+
+    // Empty ShapeInput region ensures pointer clicks and wheel events pass straight through.
+    XShapeCombineRectangles(dpy, xwin, ShapeInput, 0, 0, nullptr, 0, ShapeSet, Unsorted);
+
+    if (screen) {
+        const QRect geom = screen->geometry();
+        win->setGeometry(geom);
+    }
+    XLowerWindow(dpy, xwin);
+    XFlush(dpy);
+}
+
+class X11DesktopController : public QObject
+{
+public:
+    X11DesktopController(QQmlApplicationEngine &engine, QVariantMap baseHostOptions, QObject *parent = nullptr)
+        : QObject(parent)
+        , m_component(&engine, QUrl(QStringLiteral("qrc:/ascii/host/X11DesktopSurface.qml")))
+        , m_baseHostOptions(std::move(baseHostOptions))
+        , m_coordinator([](const QPointer<QQuickWindow> &winPtr, bool isPrimary) {
+            updateWindowPrimaryState(winPtr, isPrimary);
+        })
+    {
+    }
+
+    ~X11DesktopController() override
+    {
+        const auto windows = m_coordinator.takeAll();
+        for (const QPointer<QQuickWindow> &winPtr : windows) {
+            if (QQuickWindow *win = winPtr.data()) {
+                win->close();
+                win->deleteLater();
+            }
+        }
+    }
+
+    bool initialize(QGuiApplication &app)
+    {
+        if (m_component.isError()) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: Failed to compile X11DesktopSurface.qml: %s\n",
+                         qPrintable(m_component.errorString()));
+            return false;
+        }
+
+        const QList<QScreen *> screens = QGuiApplication::screens();
+        if (screens.isEmpty()) {
+            std::fprintf(stderr, "[ascii-wallpaper-host] ERROR: No screens reported by X11 display.\n");
+            return false;
+        }
+
+        for (QScreen *screen : screens) {
+            if (!attachScreen(screen)) {
+                return false;
+            }
+        }
+
+        connect(&app, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
+            attachScreen(screen);
+        });
+        connect(&app, &QGuiApplication::screenRemoved, this, [this](QScreen *screen) {
+            detachScreen(screen);
+        });
+        return true;
+    }
+
+private:
+    bool attachScreen(QScreen *screen)
+    {
+        if (!screen || m_coordinator.contains(screen)) {
+            return true;
+        }
+
+        const bool willBePrimary = (m_coordinator.primaryScreen() == nullptr);
+        QVariantMap opts = m_baseHostOptions;
+        opts.insert(QStringLiteral("primarySurface"), willBePrimary);
+
+        QObject *obj = m_component.createWithInitialProperties({{QStringLiteral("hostOptions"), opts}});
+        if (!obj) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: Failed to create X11DesktopSurface for monitor '%s': %s\n",
+                         qPrintable(screen->name()),
+                         qPrintable(m_component.errorString()));
+            return false;
+        }
+
+        auto *win = qobject_cast<QQuickWindow *>(obj);
+        if (!win) {
+            obj->deleteLater();
+            std::fprintf(stderr, "[ascii-wallpaper-host] ERROR: X11DesktopSurface root item is not a QQuickWindow.\n");
+            return false;
+        }
+
+        QPointer<QQuickWindow> winPtr(win);
+        win->setScreen(screen);
+        win->setGeometry(screen->geometry());
+        win->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnBottomHint | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput);
+        win->create();
+        configureX11DesktopWindow(win, screen);
+
+        m_coordinator.attach(screen, winPtr);
+
+        connect(screen, &QScreen::geometryChanged, win, [winPtr, screen](const QRect &) {
+            if (QQuickWindow *w = winPtr.data()) {
+                configureX11DesktopWindow(w, screen);
+            }
+        });
+        connect(win, &QObject::destroyed, this, [this, screen, winPtr]() {
+            m_coordinator.handleDestroyed(screen, winPtr);
+        });
+
+        win->show();
+        configureX11DesktopWindow(win, screen);
+        return true;
+    }
+
+    void detachScreen(QScreen *screen)
+    {
+        if (!screen) {
+            return;
+        }
+        const QPointer<QQuickWindow> winPtr = m_coordinator.detach(screen);
+        if (QQuickWindow *win = winPtr.data()) {
+            win->close();
+            win->deleteLater();
+        }
+    }
+
+    QQmlComponent m_component;
+    QVariantMap m_baseHostOptions;
+    PrimarySurfaceCoordinator<QScreen *, QPointer<QQuickWindow>> m_coordinator;
+};
+#endif
 
 #ifdef ASCII_HAVE_LAYERSHELLQT
 class LayerShellController : public QObject
@@ -221,15 +452,17 @@ public:
         : QObject(parent)
         , m_component(&engine, QUrl(QStringLiteral("qrc:/ascii/host/LayerShellSurface.qml")))
         , m_baseHostOptions(std::move(baseHostOptions))
+        , m_coordinator([](const QPointer<QQuickWindow> &winPtr, bool isPrimary) {
+            updateWindowPrimaryState(winPtr, isPrimary);
+        })
     {
     }
 
     ~LayerShellController() override
     {
-        const auto windows = m_surfaces.values();
-        m_surfaces.clear();
-        for (QQuickWindow *win : windows) {
-            if (win) {
+        const auto windows = m_coordinator.takeAll();
+        for (const QPointer<QQuickWindow> &winPtr : windows) {
+            if (QQuickWindow *win = winPtr.data()) {
                 win->close();
                 win->deleteLater();
             }
@@ -269,13 +502,13 @@ public:
 private:
     bool attachScreen(QScreen *screen)
     {
-        if (!screen || m_surfaces.contains(screen)) {
+        if (!screen || m_coordinator.contains(screen)) {
             return true;
         }
 
+        const bool willBePrimary = (m_coordinator.primaryScreen() == nullptr);
         QVariantMap opts = m_baseHostOptions;
-        const bool isPrimary = (m_primaryScreen == nullptr);
-        opts.insert(QStringLiteral("primarySurface"), isPrimary);
+        opts.insert(QStringLiteral("primarySurface"), willBePrimary);
 
         QObject *obj = m_component.createWithInitialProperties({{QStringLiteral("hostOptions"), opts}});
         if (!obj) {
@@ -315,22 +548,15 @@ private:
         layerWin->setCloseOnDismissed(true);
         layerWin->setScreen(screen);
 
+        QPointer<QQuickWindow> winPtr(win);
         win->setScreen(screen);
         win->setFlags(win->flags() | Qt::FramelessWindowHint | Qt::WindowTransparentForInput);
         win->resize(screen->size());
 
-        m_surfaces.insert(screen, win);
-        if (!m_primaryScreen) {
-            m_primaryScreen = screen;
-        }
+        m_coordinator.attach(screen, winPtr);
 
-        connect(win, &QObject::destroyed, this, [this, screen]() {
-            if (m_surfaces.value(screen) == sender()) {
-                m_surfaces.remove(screen);
-                if (m_primaryScreen == screen) {
-                    m_primaryScreen = m_surfaces.isEmpty() ? nullptr : m_surfaces.constBegin().key();
-                }
-            }
+        connect(win, &QObject::destroyed, this, [this, screen, winPtr]() {
+            m_coordinator.handleDestroyed(screen, winPtr);
         });
 
         win->show();
@@ -342,11 +568,8 @@ private:
         if (!screen) {
             return;
         }
-        QQuickWindow *win = m_surfaces.take(screen);
-        if (m_primaryScreen == screen) {
-            m_primaryScreen = m_surfaces.isEmpty() ? nullptr : m_surfaces.constBegin().key();
-        }
-        if (win) {
+        const QPointer<QQuickWindow> winPtr = m_coordinator.detach(screen);
+        if (QQuickWindow *win = winPtr.data()) {
             win->close();
             win->deleteLater();
         }
@@ -354,8 +577,7 @@ private:
 
     QQmlComponent m_component;
     QVariantMap m_baseHostOptions;
-    QHash<QScreen *, QQuickWindow *> m_surfaces;
-    QScreen *m_primaryScreen = nullptr;
+    PrimarySurfaceCoordinator<QScreen *, QPointer<QQuickWindow>> m_coordinator;
 };
 #endif
 
@@ -367,6 +589,10 @@ int main(int argc, char **argv)
         && !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
         && (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("xcb"))) {
         qputenv("QT_QPA_PLATFORM", "wayland");
+    } else if (wantsX11DesktopBackendArg(argc, argv)
+        && !qEnvironmentVariableIsEmpty("DISPLAY")
+        && (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") || qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("wayland"))) {
+        qputenv("QT_QPA_PLATFORM", "xcb");
     }
 
     QGuiApplication app(argc, argv);
@@ -376,13 +602,13 @@ int main(int argc, char **argv)
     installUnixSignalHandlers(app);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("Standalone GPU-accelerated ASCII video wallpaper host (window and layer-shell backends)"));
+    parser.setApplicationDescription(QStringLiteral("Standalone GPU-accelerated ASCII video wallpaper host (window, layer-shell, and x11-desktop backends)"));
     parser.addHelpOption();
     parser.addVersionOption();
 
     QCommandLineOption backendOpt(
         QStringLiteral("backend"),
-        QStringLiteral("Desktop surface backend (supported: window, layer-shell)"),
+        QStringLiteral("Desktop surface backend (supported: window, layer-shell, x11-desktop)"),
         QStringLiteral("name"),
         QStringLiteral("window")
     );
@@ -431,9 +657,11 @@ int main(int argc, char **argv)
     parser.process(app);
 
     const QString backend = parser.value(backendOpt).trimmed().toLower();
-    if (backend != QLatin1String("window") && backend != QLatin1String("layer-shell")) {
+    if (backend != QLatin1String("window")
+        && backend != QLatin1String("layer-shell")
+        && backend != QLatin1String("x11-desktop")) {
         std::fprintf(stderr,
-                     "[ascii-wallpaper-host] ERROR: Backend '%s' is not implemented. Supported backends: window, layer-shell\n",
+                     "[ascii-wallpaper-host] ERROR: Backend '%s' is not implemented. Supported backends: window, layer-shell, x11-desktop\n",
                      qPrintable(backend));
         return 2;
     }
@@ -447,6 +675,21 @@ int main(int argc, char **argv)
         if (!app.platformName().startsWith(QLatin1String("wayland"))) {
             std::fprintf(stderr,
                          "[ascii-wallpaper-host] ERROR: layer-shell backend requires a Wayland session (active Qt platform: '%s').\n",
+                         qPrintable(app.platformName()));
+            return 2;
+        }
+#endif
+    }
+
+    if (backend == QLatin1String("x11-desktop")) {
+#ifndef ASCII_HAVE_X11_DESKTOP
+        std::fprintf(stderr,
+                     "[ascii-wallpaper-host] ERROR: x11-desktop backend requires libX11 and libXext, which were not found at build time.\n");
+        return 2;
+#else
+        if (app.platformName() != QLatin1String("xcb")) {
+            std::fprintf(stderr,
+                         "[ascii-wallpaper-host] ERROR: x11-desktop backend requires an X11 (xcb) session (active Qt platform: '%s').\n",
                          qPrintable(app.platformName()));
             return 2;
         }
@@ -550,6 +793,17 @@ int main(int argc, char **argv)
     if (backend == QLatin1String("layer-shell")) {
         layerController = new LayerShellController(engine, hostOptions, &app);
         if (!layerController->initialize(app)) {
+            return 1;
+        }
+        if (quitAfterMs > 0) {
+            QTimer::singleShot(quitAfterMs, &app, &QCoreApplication::quit);
+        }
+    } else
+#endif
+#ifdef ASCII_HAVE_X11_DESKTOP
+    if (backend == QLatin1String("x11-desktop")) {
+        auto *x11Controller = new X11DesktopController(engine, hostOptions, &app);
+        if (!x11Controller->initialize(app)) {
             return 1;
         }
         if (quitAfterMs > 0) {

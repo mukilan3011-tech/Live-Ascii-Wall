@@ -13,12 +13,27 @@ Window {
         overrideCharSize: 0,
         quitOnError: false
     })
+    property bool primarySurface: Boolean(hostOptions.primarySurface)
 
     // Visible stays false until C++ configures LayerShellQt::Window BEFORE mapping wl_surface.
     visible: false
     color: "#000000"
     title: "ASCII Live Wallpaper — Wayland LayerSurface"
     flags: Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+
+    onPrimarySurfaceChanged: {
+        if (!win.primarySurface) {
+            surface.muted = true
+            surface.liveMuted = true
+        } else if (!win.hostOptions.clientMode) {
+            var cfg = surface.syncBridgeConfig ? AsciiBridge.loadConfig() : null
+            var cfgMuted = (cfg && cfg.Muted !== undefined)
+                ? (cfg.Muted === true || cfg.Muted === "true")
+                : AsciiBridge.muted
+            surface.muted = cfgMuted
+            surface.liveMuted = cfgMuted
+        }
+    }
 
     AsciiSurface {
         id: surface
@@ -30,7 +45,7 @@ Window {
             : (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1.0)
 
         onLiveMutedChanged: {
-            if (!Boolean(win.hostOptions.primarySurface) && !surface.liveMuted) {
+            if (!win.primarySurface && !surface.liveMuted) {
                 surface.liveMuted = true
             }
         }
@@ -52,14 +67,14 @@ Window {
         if ((win.hostOptions.overrideCharSize || 0) > 0) {
             surface.charSize = win.hostOptions.overrideCharSize
         }
-        if (!Boolean(win.hostOptions.primarySurface)) {
+        if (!win.primarySurface) {
             surface.muted = true
             surface.liveMuted = true
         }
         if (win.hostOptions.clientMode) {
             surface.muted = true
             AsciiBridge.registerHost(false)
-        } else if (win.hostOptions.requireHostOwnership && Boolean(win.hostOptions.primarySurface)) {
+        } else if (win.hostOptions.requireHostOwnership && win.primarySurface) {
             Qt.callLater(function() {
                 if (!AsciiBridge.dbusRegistered) {
                     console.error("[ascii-wallpaper-host] ERROR: Failed to acquire D-Bus host ownership:", AsciiBridge.dbusError)

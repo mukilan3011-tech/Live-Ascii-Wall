@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <cmath>
 
 ConfigStore::ConfigStore(QObject *parent)
     : QObject(parent)
@@ -91,7 +92,7 @@ QVariantMap ConfigStore::sanitize(const QVariantMap &raw, const QVariantMap &bas
         if (raw.contains(k)) {
             bool ok = false;
             double val = raw.value(k).toDouble(&ok);
-            if (ok) {
+            if (ok && std::isfinite(val)) {
                 out[k] = std::clamp(val, lo, hi);
             }
         }

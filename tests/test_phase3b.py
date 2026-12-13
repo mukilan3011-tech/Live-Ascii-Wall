@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -885,6 +886,8 @@ exit 0
 
 
     def test_full_cleanup_removes_cache_symlink_backup_but_preserves_user_config(self) -> None:
+        if not (REPO_ROOT / "assets/luffy-h264.mp4").is_file():
+            self.skipTest("Bundled video asset is not present in this source-only checkout.")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
@@ -939,6 +942,35 @@ merge_colon_path "/home/user/.local/lib/qt6/qml" "/opt/My QML Plugins/qt6:/usr/l
             proc.stdout,
             "/home/user/.local/lib/qt6/qml:/opt/My QML Plugins/qt6:/usr/lib/qt6/qml:/srv/With Spaces/qml",
         )
+
+    def test_install_rollback_removes_generated_reference_before_mutations(self) -> None:
+        install_src = (SCRIPTS_DIR / "install.sh").read_text(encoding="utf-8")
+        start = install_src.index("rollback_install() {")
+        end = install_src.index("\ncleanup_on_exit() {", start)
+        func_def = install_src[start:end]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "project"
+            assets = project / "assets"
+            assets.mkdir(parents=True)
+            reference = assets / "reference.png"
+            reference.write_bytes(b"generated preview")
+
+            script = f"""
+set -euo pipefail
+INSTALL_COMPLETE=0
+ROLLBACK_DONE=0
+MUTATIONS_STARTED=0
+CREATED_REFERENCE_PNG=1
+PROJECT_DIR={str(project)!r}
+{func_def}
+rollback_install
+[[ ! -e "$PROJECT_DIR/assets/reference.png" ]]
+echo ROLLBACK_OK
+"""
+            proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout.strip(), "ROLLBACK_OK")
+            self.assertFalse(reference.exists())
 
     def test_install_env_has_colon_entry_recognizes_colon_segments_not_prefixes(self) -> None:
         install_src = (SCRIPTS_DIR / "install.sh").read_text(encoding="utf-8")
@@ -1106,6 +1138,690 @@ elif len(args) >= 2 and args[:2] == ["--user", "unset-environment"]:
             proc = self._run_uninstall(home, stub_bin, "--full-cleanup")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertFalse(paths["atlas_file"].parent.exists())
+
+    def test_uninstall_cleans_managed_xdg_and_hypr_entries_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            paths = self._setup_fake_home(home, stub_bin)
+
+            cosmic_desktop = home / ".config/autostart/ascii-wallpaper-cosmic.desktop"
+            cosmic_desktop.write_text(
+                "[Desktop Entry]\nName=ASCII Live Wallpaper (COSMIC)\nX-ASCII-Wallpaper-Managed=true\n",
+                encoding="utf-8",
+            )
+            custom_xfce = home / ".config/autostart/ascii-wallpaper-xfce.desktop"
+            custom_xfce.write_text("[Desktop Entry]\nName=Custom User Entry\n", encoding="utf-8")
+
+            hypr_conf = home / ".config/hypr/hyprland.conf"
+            hypr_conf.parent.mkdir(parents=True, exist_ok=True)
+            hypr_conf.write_text(
+                "exec-once = waybar\n\n# BEGIN ASCII-WALLPAPER AUTOSTART (managed)\nsource = ~/.config/hypr/ascii-wallpaper.conf\n# END ASCII-WALLPAPER AUTOSTART\n",
+                encoding="utf-8",
+            )
+            hypr_inc = home / ".config/hypr/ascii-wallpaper.conf"
+            hypr_inc.write_text(
+                "# Managed by ASCII-Wallpaper (Hyprland autostart)\n"
+                "# Managed via 'ascii-wallpaper autostart enable|disable'.\n"
+                f"exec-once = {home}/.local/bin/ascii-wallpaper --backend hyprland start\n"
+                "exec-once = waybar\n",
+                encoding="utf-8",
+            )
+
+            proc = self._run_uninstall(home, stub_bin)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(cosmic_desktop.exists())
+            self.assertTrue(custom_xfce.exists())
+            self.assertTrue(paths["xdg_entry"].exists())
+            self.assertTrue(hypr_inc.exists())
+            self.assertEqual(hypr_inc.read_text(encoding="utf-8"), "exec-once = waybar\n")
+            self.assertEqual(hypr_conf.read_text(encoding="utf-8"), "exec-once = waybar\n")
+
+    def test_uninstall_preserves_hypr_files_when_managed_markers_are_malformed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            self._setup_fake_home(home, stub_bin)
+
+            hypr_dir = home / ".config/hypr"
+            hypr_dir.mkdir(parents=True, exist_ok=True)
+            hypr_conf = hypr_dir / "hyprland.conf"
+            original_conf = (
+                "# User config before marker\n"
+                "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)\n"
+                "source = ~/.config/hypr/ascii-wallpaper.conf\n"
+                "exec-once = keep-this-user-command\n"
+            )
+            hypr_conf.write_text(original_conf, encoding="utf-8")
+
+            hypr_inc = hypr_dir / "ascii-wallpaper.conf"
+            original_include = (
+                "# Managed by ASCII-Wallpaper (Hyprland autostart)\n"
+                f"exec-once = {home}/.local/bin/ascii-wallpaper --backend hyprland start\n"
+                "exec-once = waybar\n"
+            )
+            hypr_inc.write_text(original_include, encoding="utf-8")
+
+            proc = self._run_uninstall(home, stub_bin)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(hypr_conf.read_text(encoding="utf-8"), original_conf)
+            self.assertEqual(hypr_inc.read_text(encoding="utf-8"), original_include)
+            self.assertIn("preserving the Hyprland config and include file", proc.stderr)
+
+    def test_uninstall_preserves_files_and_env_on_malformed_or_unowned_manifest(self) -> None:
+        qml_dir_str = "__HOME__/.local/lib/qt6/qml"
+        cases = (
+            ("invalid_json", "{broken"),
+            ("wrong_version", json.dumps({"version": 2, "project": "ASCII-Wallpaper"})),
+            ("version_bool", json.dumps({"version": True, "project": "ASCII-Wallpaper"})),
+            ("wrong_project", json.dumps({"version": 1, "project": "Other"})),
+            (
+                "non_bool_systemd_flag",
+                json.dumps(
+                    {
+                        "version": 1,
+                        "project": "ASCII-Wallpaper",
+                        "systemd_env": {
+                            "updated": 1,
+                            "qml_dir": qml_dir_str,
+                            "qml_import_had_dir": False,
+                            "qml2_import_had_dir": False,
+                        },
+                    }
+                ),
+            ),
+            (
+                "traversal_qml_dir",
+                json.dumps(
+                    {
+                        "version": 1,
+                        "project": "ASCII-Wallpaper",
+                        "systemd_env": {
+                            "updated": True,
+                            "qml_dir": "__HOME__/.local/lib/qt6/../../etc",
+                            "qml_import_had_dir": False,
+                            "qml2_import_had_dir": False,
+                        },
+                    }
+                ),
+            ),
+            (
+                "non_hex_sha256",
+                json.dumps(
+                    {
+                        "version": 1,
+                        "project": "ASCII-Wallpaper",
+                        "host_bin": {"path": "__HOST_BIN__", "sha256": "z" * 64},
+                    }
+                ),
+            ),
+            (
+                "wrong_host_bin_path",
+                json.dumps(
+                    {
+                        "version": 1,
+                        "project": "ASCII-Wallpaper",
+                        "host_bin": {"path": "/tmp/elsewhere/ascii-wallpaper-host", "sha256": "a" * 64},
+                    }
+                ),
+            ),
+        )
+        for label, template in cases:
+            with self.subTest(manifest_case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                home = root / "home"
+                stub_bin = root / "bin"
+                paths = self._setup_fake_home(home, stub_bin, host_bin_manifest_mode="none")
+                sys_env_file = root / "systemd-env.txt"
+                qml_dir = str(home / ".local/lib/qt6/qml")
+                sys_env_file.write_text(f"QML_IMPORT_PATH={qml_dir}:/usr/lib/qt6/qml\n", encoding="utf-8")
+
+                systemctl_stub = stub_bin / "systemctl"
+                systemctl_stub.write_text(
+                    f"""#!/usr/bin/env python3
+import pathlib, sys
+env_file = pathlib.Path({str(sys_env_file)!r})
+data = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines() if line)
+args = sys.argv[1:]
+if args == ["--user", "show-environment"]:
+    for k, v in data.items():
+        print(f"{{k}}={{v}}")
+elif len(args) >= 2 and args[:2] == ["--user", "set-environment"]:
+    for kv in args[2:]:
+        k, v = kv.split("=", 1)
+        data[k] = v
+    env_file.write_text("\\n".join(f"{{k}}={{v}}" for k, v in data.items()) + "\\n", encoding="utf-8")
+elif len(args) >= 2 and args[:2] == ["--user", "unset-environment"]:
+    for k in args[2:]:
+        data.pop(k, None)
+    env_file.write_text("\\n".join(f"{{k}}={{v}}" for k, v in data.items()) + "\\n", encoding="utf-8")
+""",
+                    encoding="utf-8",
+                )
+                systemctl_stub.chmod(0o755)
+
+                manifest_text = (
+                    template.replace("__HOME__", str(home)).replace("__HOST_BIN__", str(paths["host_bin"].resolve()))
+                )
+                paths["manifest_file"].write_text(manifest_text, encoding="utf-8")
+
+                proc = self._run_uninstall(home, stub_bin)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                # Host binary MUST NOT be removed against an invalid/unowned manifest
+                self.assertTrue(paths["host_bin"].exists())
+                # Systemd env MUST be preserved untouched
+                self.assertEqual(
+                    sys_env_file.read_text(encoding="utf-8").strip(),
+                    f"QML_IMPORT_PATH={qml_dir}:/usr/lib/qt6/qml",
+                )
+
+    def _run_stubbed_install(
+        self,
+        *,
+        home: Path,
+        stub_bin: Path,
+        sys_env_file: Path,
+        kpkg_log: Path,
+        activate_fails: bool = False,
+        spawned_pids_out: list[int] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        stub_bin.mkdir(parents=True, exist_ok=True)
+        plasma_pid_file = stub_bin / "plasma.pid"
+        plasma_pids_log = stub_bin / "plasma_pids.log"
+        for name, body in (
+            (
+                "cmake",
+                f"""#!/usr/bin/env python3
+import os, pathlib, sys
+args = sys.argv[1:]
+home = pathlib.Path(os.environ["HOME"])
+if "--install" in args:
+    qml_dir = home / ".local/lib/qt6/qml/org/ascii/luffy"
+    qml_dir.mkdir(parents=True, exist_ok=True)
+    (qml_dir / "qmldir").write_text("module org.ascii.luffy\\n", encoding="utf-8")
+    (qml_dir / "libasciiluffypluginplugin.so").write_text("elf\\n", encoding="utf-8")
+    host_bin = home / ".local/bin/ascii-wallpaper-host"
+    host_bin.parent.mkdir(parents=True, exist_ok=True)
+    host_bin.write_text("#!/usr/bin/env sh\\nexit 0\\n", encoding="utf-8")
+    host_bin.chmod(0o755)
+sys.exit(0)
+""",
+            ),
+            (
+                "kpackagetool6",
+                f"""#!/usr/bin/env python3
+import os, pathlib, shutil, sys
+log_file = pathlib.Path({str(kpkg_log)!r})
+with log_file.open("a", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+home = pathlib.Path(os.environ["HOME"])
+pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+args = sys.argv[1:]
+if "--show" in args:
+    meta = pkg_dir / "metadata.json"
+    sys.exit(0 if meta.is_file() and "org.ascii.luffy" in meta.read_text(encoding="utf-8") else 1)
+if "--install" in args or "--upgrade" in args:
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "metadata.json").write_text('{{"KPlugin": {{"Id": "org.ascii.luffy"}}}}\\n', encoding="utf-8")
+    shaders = pkg_dir / "contents/shaders"
+    shaders.mkdir(parents=True, exist_ok=True)
+    (shaders / "ascii.frag.qsb").write_text("qsb\\n", encoding="utf-8")
+    sys.exit(0)
+if "--list" in args:
+    if pkg_dir.exists():
+        print("org.ascii.luffy")
+    sys.exit(0)
+if "--remove" in args:
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+    sys.exit(0)
+sys.exit(0)
+""",
+            ),
+            (
+                "systemctl",
+                f"""#!/usr/bin/env python3
+import os, pathlib, signal, subprocess, sys, time
+env_file = pathlib.Path({str(sys_env_file)!r})
+pid_file = pathlib.Path({str(plasma_pid_file)!r})
+pids_log = pathlib.Path({str(plasma_pids_log)!r})
+data = {{}}
+if env_file.exists():
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line and "=" in line:
+            k, v = line.split("=", 1)
+            data[k] = v
+args = sys.argv[1:]
+if args == ["--user", "show-environment"]:
+    for k, v in data.items():
+        print(f"{{k}}={{v}}")
+elif len(args) >= 2 and args[:2] == ["--user", "set-environment"]:
+    for kv in args[2:]:
+        k, v = kv.split("=", 1)
+        data[k] = v
+    env_file.write_text("\\n".join(f"{{k}}={{v}}" for k, v in data.items()) + ("\\n" if data else ""), encoding="utf-8")
+elif len(args) >= 2 and args[:2] == ["--user", "unset-environment"]:
+    for k in args[2:]:
+        data.pop(k, None)
+    env_file.write_text("\\n".join(f"{{k}}={{v}}" for k, v in data.items()) + ("\\n" if data else ""), encoding="utf-8")
+elif args == ["--user", "restart", "plasma-plasmashell.service"]:
+    if pid_file.exists():
+        try:
+            old_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(old_pid, signal.SIGTERM)
+            for _ in range(25):
+                try:
+                    os.kill(old_pid, 0)
+                    time.sleep(0.02)
+                except ProcessLookupError:
+                    break
+        except (OSError, ValueError):
+            pass
+    child_env = os.environ.copy()
+    child_env.pop("QML_IMPORT_PATH", None)
+    child_env.pop("QML2_IMPORT_PATH", None)
+    child_env.update(data)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
+    with pids_log.open("a", encoding="utf-8") as fh:
+        fh.write(f"{{proc.pid}}\\n")
+""",
+            ),
+            (
+                "pgrep",
+                f"""#!/usr/bin/env python3
+import os, pathlib, sys
+if sys.argv[1:] != ["-x", "plasmashell"]:
+    sys.exit(1)
+pid_file = pathlib.Path({str(plasma_pid_file)!r})
+try:
+    pid = int(pid_file.read_text(encoding="utf-8").strip())
+    stat_text = pathlib.Path(f"/proc/{{pid}}/stat").read_text(encoding="utf-8", errors="replace")
+    rparen = stat_text.rfind(")")
+    state = stat_text[rparen + 2 :].split()[0] if rparen != -1 else ""
+    if state == "Z":
+        sys.exit(1)
+    os.kill(pid, 0)
+except (OSError, ValueError, IndexError):
+    sys.exit(1)
+print(pid)
+sys.exit(0)
+""",
+            ),
+            (
+                "qdbus6",
+                f"""#!/usr/bin/env python3
+import json, pathlib, sys
+script = sys.argv[-1]
+state = pathlib.Path({str(stub_bin / 'active_plugin')!r})
+if not any("evaluateScript" in arg for arg in sys.argv):
+    sys.exit(0)
+if "JSON.stringify" in script:
+    cur = state.read_text(encoding="utf-8").strip() if state.exists() else "org.kde.image"
+    print(json.dumps([{{"id": 213, "screen": 0, "wallpaperPlugin": cur, "general": {{}}}}]))
+    sys.exit(0)
+if {"True" if activate_fails else "False"} and "org.ascii.luffy" in script:
+    print("simulated activation failure", file=sys.stderr)
+    sys.exit(1)
+if "org.ascii.luffy" in script:
+    state.write_text("org.ascii.luffy", encoding="utf-8")
+sys.exit(0)
+""",
+            ),
+        ):
+            p = stub_bin / name
+            p.write_text(body, encoding="utf-8")
+            p.chmod(0o755)
+
+        env = os.environ.copy()
+        env["HOME"] = str(home)
+        env["KDE_SESSION_VERSION"] = "6"
+        env.pop("QML_IMPORT_PATH", None)
+        env.pop("QML2_IMPORT_PATH", None)
+        env["DBUS_SESSION_BUS_ADDRESS"] = ""
+        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+
+        initial_plasma_env = env.copy()
+        initial_proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            env=initial_plasma_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        plasma_pid_file.write_text(str(initial_proc.pid), encoding="utf-8")
+        with plasma_pids_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{initial_proc.pid}\n")
+
+        try:
+            return subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "install.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            if initial_proc.poll() is None:
+                initial_proc.terminate()
+                try:
+                    initial_proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    initial_proc.kill()
+                    initial_proc.wait(timeout=2)
+
+            tracked_pids: set[int] = {initial_proc.pid}
+            for pid_src in (plasma_pid_file, plasma_pids_log):
+                if pid_src.exists():
+                    for line in pid_src.read_text(encoding="utf-8").splitlines():
+                        try:
+                            tracked_pids.add(int(line.strip()))
+                        except ValueError:
+                            pass
+            if spawned_pids_out is not None:
+                spawned_pids_out.extend(sorted(tracked_pids))
+
+            import time as _time
+            for pid in tracked_pids:
+                if pid <= 1:
+                    continue
+                try:
+                    cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+                except OSError:
+                    continue
+                if b"time.sleep(60)" not in cmdline:
+                    continue
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    continue
+                deadline = _time.monotonic() + 1.5
+                while _time.monotonic() < deadline:
+                    try:
+                        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+                        rparen = stat_text.rfind(")")
+                        if rparen != -1 and stat_text[rparen + 2 :].split()[0] == "Z":
+                            break
+                        os.kill(pid, 0)
+                        _time.sleep(0.02)
+                    except OSError:
+                        break
+                else:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+    @unittest.skipUnless(
+        Path("/etc/os-release").exists() and Path("/usr/lib/qt6/qml/QtMultimedia").is_dir(),
+        "Host Arch/QtMultimedia runtime required for stubbed install.sh harness",
+    )
+    def test_install_preserves_unrelated_video_symlink_and_rolls_back_on_failure(self) -> None:
+        # 1. Pre-existing unrelated video symlink is preserved (never overwritten by ln -sfn)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            custom_target = root / "custom-user-video.mp4"
+            custom_target.write_bytes(b"user-video")
+            video_link = home / ".local/share/ascii-wallpaper/luffy-h264.mp4"
+            video_link.parent.mkdir(parents=True, exist_ok=True)
+            video_link.symlink_to(custom_target)
+
+            sys_env_file = root / "sysenv.txt"
+            sys_env_file.write_text("QML_IMPORT_PATH=/opt/existing\n", encoding="utf-8")
+            kpkg_log = root / "kpkg.log"
+
+            proc = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(video_link.is_symlink())
+            self.assertEqual(video_link.resolve(), custom_target.resolve())
+            self.assertIn("Preserving existing user symlink", proc.stderr)
+
+        # 2. Failed activation triggers clean rollback of env, manifest, binary, qml dir, kpackage
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            env_file = home / ".config/plasma-workspace/env/ascii-wallpaper.sh"
+            env_file.parent.mkdir(parents=True, exist_ok=True)
+            env_file.write_text("#!/bin/sh\nexport USER_KEEP=1\n", encoding="utf-8")
+
+            user_data_file = home / ".local/share/ascii-wallpaper/luffy-h264.mp4"
+            user_data_file.parent.mkdir(parents=True, exist_ok=True)
+            user_data_file.write_bytes(b"user-owned-regular-file")
+
+            sys_env_file = root / "sysenv.txt"
+            sys_env_file.write_text("QML_IMPORT_PATH=/opt/existing\n", encoding="utf-8")
+            kpkg_log = root / "kpkg.log"
+
+            proc = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Rollback complete", proc.stderr)
+
+            # Pre-existing files & systemd env restored exactly
+            self.assertEqual(env_file.read_text(encoding="utf-8"), "#!/bin/sh\nexport USER_KEEP=1\n")
+            self.assertEqual(user_data_file.read_bytes(), b"user-owned-regular-file")
+            final_sys_env = dict(
+                line.split("=", 1) for line in sys_env_file.read_text(encoding="utf-8").splitlines() if line
+            )
+            self.assertEqual(final_sys_env.get("QML_IMPORT_PATH"), "/opt/existing")
+            self.assertNotIn("QML2_IMPORT_PATH", final_sys_env)
+
+            # Newly installed artifacts removed cleanly
+            self.assertFalse((home / ".local/bin/ascii-wallpaper-host").exists())
+            self.assertFalse((home / ".local/lib/qt6/qml/org/ascii/luffy").exists())
+            self.assertFalse((home / ".local/state/ascii-wallpaper/install-manifest.json").exists())
+            self.assertFalse((home / ".local/share/plasma/wallpapers/org.ascii.luffy").exists())
+            self.assertIn("--remove org.ascii.luffy", kpkg_log.read_text(encoding="utf-8"))
+
+
+    @unittest.skipUnless(
+        Path("/etc/os-release").exists() and Path("/usr/lib/qt6/qml/QtMultimedia").is_dir(),
+        "Host Arch/QtMultimedia runtime required for stubbed install.sh harness",
+    )
+    def test_install_manifest_writer_does_not_follow_predictable_temp_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+
+            state_dir = home / ".local/state/ascii-wallpaper"
+            state_dir.mkdir(parents=True, exist_ok=True)
+
+            outside_target = root / "outside-target.txt"
+            original_content = b"outside file must remain untouched"
+            outside_target.write_bytes(original_content)
+
+            # This was the predictable temporary filename used by the old writer.
+            predictable_tmp = state_dir / "install-manifest.tmp"
+            predictable_tmp.symlink_to(outside_target)
+
+            sys_env_file = root / "systemd-env.txt"
+            sys_env_file.write_text(
+                "QML_IMPORT_PATH=/opt/existing\n",
+                encoding="utf-8",
+            )
+            kpkg_log = root / "kpkg.log"
+
+            proc = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=False,
+            )
+
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(outside_target.read_bytes(), original_content)
+            self.assertTrue(predictable_tmp.is_symlink())
+            self.assertEqual(predictable_tmp.resolve(), outside_target.resolve())
+
+            manifest_file = state_dir / "install-manifest.json"
+            self.assertTrue(manifest_file.is_file())
+
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["project"], "ASCII-Wallpaper")
+            self.assertEqual(manifest["version"], 1)
+            self.assertEqual(
+                manifest["host_bin"]["path"],
+                str((home / ".local/bin/ascii-wallpaper-host").resolve()),
+            )
+
+    @unittest.skipUnless(
+        Path("/etc/os-release").exists() and Path("/usr/lib/qt6/qml/QtMultimedia").is_dir(),
+        "Host Arch/QtMultimedia runtime required for stubbed install.sh harness",
+    )
+    def test_fresh_install_upgrade_rollback_and_interrupted_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            sys_env_file = root / "systemd-env.txt"
+            sys_env_file.write_text("QML_IMPORT_PATH=/opt/existing\n", encoding="utf-8")
+            kpkg_log = root / "kpkg.log"
+            spawned_pids: list[int] = []
+
+            # 1. Fresh install succeeds cleanly and cleans up all dummy Plasma processes
+            proc1 = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=False,
+                spawned_pids_out=spawned_pids,
+            )
+            self.assertEqual(proc1.returncode, 0, proc1.stderr)
+            self.assertTrue((home / ".local/bin/ascii-wallpaper-host").is_file())
+            self.assertTrue((home / ".local/share/ascii-wallpaper/luffy-h264.mp4").is_symlink())
+            self.assertTrue((home / ".local/state/ascii-wallpaper/install-manifest.json").is_file())
+            self.assertGreaterEqual(len(spawned_pids), 2)
+            for pid in spawned_pids:
+                cmdline_path = Path(f"/proc/{pid}/cmdline")
+                if cmdline_path.exists():
+                    self.assertNotIn(b"time.sleep(60)", cmdline_path.read_bytes())
+
+            # 2. Failed upgrade rolls back to exact pre-upgrade contents
+            env_file = home / ".config/plasma-workspace/env/ascii-wallpaper.sh"
+            env_file.write_text(env_file.read_text(encoding="utf-8") + "export CUSTOM_AFTER=1\n", encoding="utf-8")
+            pre_upgrade_env = env_file.read_text(encoding="utf-8")
+            pre_upgrade_bin = (home / ".local/bin/ascii-wallpaper-host").read_bytes()
+            pre_upgrade_manifest = (home / ".local/state/ascii-wallpaper/install-manifest.json").read_text(encoding="utf-8")
+
+            proc2 = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=True,
+            )
+            self.assertNotEqual(proc2.returncode, 0)
+            self.assertIn("Rollback complete", proc2.stderr)
+            self.assertEqual(env_file.read_text(encoding="utf-8"), pre_upgrade_env)
+            self.assertEqual((home / ".local/bin/ascii-wallpaper-host").read_bytes(), pre_upgrade_bin)
+            self.assertEqual(
+                (home / ".local/state/ascii-wallpaper/install-manifest.json").read_text(encoding="utf-8"),
+                pre_upgrade_manifest,
+            )
+
+        # 3. Interrupted install recovery: partial package dir without metadata.json recovers;
+        #    foreign metadata.json refuses overwrite
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            (pkg_dir / "partial-leftover.tmp").write_text("partial", encoding="utf-8")
+
+            sys_env_file = root / "systemd-env.txt"
+            sys_env_file.write_text("", encoding="utf-8")
+            kpkg_log = root / "kpkg.log"
+
+            proc_recover = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=False,
+            )
+            self.assertEqual(proc_recover.returncode, 0, proc_recover.stderr)
+            self.assertIn("Recovering from incomplete prior package directory", proc_recover.stderr)
+            self.assertFalse((pkg_dir / "partial-leftover.tmp").exists())
+            self.assertTrue((pkg_dir / "metadata.json").is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            (pkg_dir / "metadata.json").write_text('{"KPlugin":{"Id":"org.other.foreign"}}', encoding="utf-8")
+
+            sys_env_file = root / "systemd-env.txt"
+            sys_env_file.write_text("", encoding="utf-8")
+            kpkg_log = root / "kpkg.log"
+
+            proc_foreign = self._run_stubbed_install(
+                home=home,
+                stub_bin=stub_bin,
+                sys_env_file=sys_env_file,
+                kpkg_log=kpkg_log,
+                activate_fails=False,
+            )
+            self.assertNotEqual(proc_foreign.returncode, 0)
+            self.assertIn("not recognized as org.ascii.luffy", proc_foreign.stderr)
+            self.assertIn("org.other.foreign", (pkg_dir / "metadata.json").read_text(encoding="utf-8"))
+
+    def test_partial_uninstall_recovery_cleans_remaining_artifacts_and_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            stub_bin = root / "bin"
+            # Simulate an interrupted prior uninstall where kpackagetool6 --remove already ran
+            paths = self._setup_fake_home(
+                home,
+                stub_bin,
+                plugin_installed=False,
+                active_plugin="org.kde.image",
+            )
+            # Re-create QML dir & leftover interrupted install temp file
+            paths["qml_dir"].mkdir(parents=True, exist_ok=True)
+            (paths["qml_dir"] / "qmldir").write_text("module org.ascii.luffy\n", encoding="utf-8")
+            (paths["qml_dir"] / "libasciiluffypluginplugin.so").write_text("elf\n", encoding="utf-8")
+            leftover_tmp = paths["manifest_file"].parent / ".install-manifest.json.abc123.tmp"
+            leftover_tmp.write_text("partial", encoding="utf-8")
+
+            proc = self._run_uninstall(home, stub_bin)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(paths["qml_dir"].exists())
+            self.assertFalse(paths["host_bin"].exists())
+            self.assertFalse(paths["manifest_file"].exists())
+            self.assertFalse(leftover_tmp.exists())
+            self.assertFalse(paths["env_file"].exists())
+            self.assertTrue(paths["config_file"].exists())
+            self.assertTrue(paths["xdg_entry"].exists())
 
 
 if __name__ == "__main__":

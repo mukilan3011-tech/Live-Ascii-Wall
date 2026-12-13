@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(ascii_luffy_wallpaper VERSION 2.0.0 LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -9,6 +11,7 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Qml DBus ShaderTools)
 find_package(LayerShellQt QUIET)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
+pkg_check_modules(X11_DESKTOP QUIET IMPORTED_TARGET x11 xext)
 
 if(COMMAND qt_policy)
     if(Qt6Core_VERSION VERSION_GREATER_EQUAL "6.5")
@@ -165,6 +168,14 @@ else()
     message(STATUS "LayerShellQt not found — ascii-wallpaper-host will build without layer-shell backend")
 endif()
 
+if(TARGET PkgConfig::X11_DESKTOP)
+    message(STATUS "X11/Xext found — enabling X11 desktop backend in ascii-wallpaper-host")
+    target_link_libraries(ascii-wallpaper-host PRIVATE PkgConfig::X11_DESKTOP)
+    target_compile_definitions(ascii-wallpaper-host PRIVATE ASCII_HAVE_X11_DESKTOP=1)
+else()
+    message(STATUS "X11/Xext not found — ascii-wallpaper-host will build without x11-desktop backend")
+endif()
+
 add_executable(ascii-dbus-test
     host/dbus_test.cpp
     AsciiBridge.h
@@ -182,6 +193,23 @@ target_link_libraries(ascii-dbus-test PRIVATE
     Qt6::Qml
     Qt6::DBus
 )
+
+add_executable(ascii-monitor-test
+    host/monitor_test.cpp
+    host/PrimarySurfaceCoordinator.h
+)
+
+target_include_directories(ascii-monitor-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/host"
+)
+
+target_link_libraries(ascii-monitor-test PRIVATE
+    Qt6::Core
+)
+
+if(BUILD_TESTING)
+    add_test(NAME primary_surface_coordinator COMMAND ascii-monitor-test)
+endif()
 
 install(TARGETS asciiluffyplugin asciiluffypluginplugin
     LIBRARY DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/luffy"

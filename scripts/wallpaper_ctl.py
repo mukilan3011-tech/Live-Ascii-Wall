@@ -20,7 +20,6 @@ from backends import (  # noqa: E402
     BackendError,
     BackendUnsupportedError,
     DesktopBackend,
-    HyprlandBackend,
     Plasma6Backend,
 )
 from desktop_env import (  # noqa: E402
@@ -33,10 +32,9 @@ from desktop_env import (  # noqa: E402
 
 IMPLEMENTED_BACKENDS: dict[str, type[DesktopBackend]] = {
     "plasma6": Plasma6Backend,
-    "hyprland": HyprlandBackend,
 }
 
-PLANNED_BACKENDS = ("gnome", "xfce", "cinnamon", "cosmic")
+PLANNED_BACKENDS: tuple[str, ...] = ()
 
 
 def select_backend(
@@ -54,7 +52,10 @@ def select_backend(
     registry = IMPLEMENTED_BACKENDS if backend_registry is None else backend_registry
     backend_cls = registry.get(env_info.desktop)
     if backend_cls is not None:
-        backend = backend_cls()
+        if backend_cls is Plasma6Backend:
+            backend = backend_cls()
+        else:
+            backend = backend_cls(env=env)
         supported, reason = backend.is_supported(env_info)
         if not supported:
             raise BackendUnsupportedError(reason)
@@ -73,7 +74,7 @@ def select_backend(
         f"(XDG_CURRENT_DESKTOP='{env_info.raw_xdg_current_desktop}', "
         f"XDG_SESSION_TYPE='{env_info.session_type}', "
         f"distro='{distro.pretty_name}'). "
-        f"Supported backends: {', '.join(IMPLEMENTED_BACKENDS)}. Pass '--backend <name>' to override for testing."
+        f"This release supports KDE Plasma 6 on Arch Linux only (supported backends: {', '.join(IMPLEMENTED_BACKENDS)})."
     )
 
 
@@ -85,8 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--backend",
         default=None,
-        choices=("auto", "plasma6", "hyprland", *PLANNED_BACKENDS),
-        help="Explicit backend override (default: auto-detect).",
+        help="Explicit backend override (supported: auto, plasma6).",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -169,15 +169,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 details = st.get("details") or {}
                 print(f"Backend        : {st['backend']}")
                 print(f"State          : {details.get('state', 'unknown')} (active={st['active']}, paused={st['paused']})")
-                print(f"LayerShellQt   : {details.get('layer_shell_supported')}")
+                if "layer_shell_supported" in details:
+                    print(f"LayerShellQt   : {details['layer_shell_supported']}")
+                elif "host_backend" in details:
+                    print(
+                        f"Host surface   : {details['host_backend']} "
+                        f"(supported={details.get('host_capability_supported')})"
+                    )
                 if details.get("pids"):
                     print(f"Host PID(s)    : {', '.join(str(p) for p in details['pids'])}")
                 if st.get("screens"):
                     print(f"Monitors ({len(st['screens'])})   :")
                     for m in st["screens"]:
-                        print(f"  - {m.get('name', '?')}: {m.get('width', '?')}x{m.get('height', '?')} scale={m.get('scale', '?')}")
+                        res = f"{m.get('width', '?')}x{m.get('height', '?')}"
+                        extra = f"scale={m['scale']}" if "scale" in m else (f"pos={m.get('x', 0)},{m.get('y', 0)}" if "x" in m else "")
+                        print(f"  - {m.get('name', '?')}: {res} {extra}".rstrip())
                 if details.get("monitor_query_note"):
                     print(f"Monitor note   : {details['monitor_query_note']}")
+                if details.get("desktop_icons_caveat"):
+                    print(f"Icons note     : {details['desktop_icons_caveat']}")
                 if details.get("error"):
                     print(f"Error          : {details['error']}")
             return 0
@@ -248,6 +258,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                             print(
                                 f"Include file   : {'present' if st['include_file_present'] else 'missing'} "
                                 f"(managed={st['include_file_managed']}, {st['include_file_path']})"
+                            )
+                        elif "desktop_file_path" in st:
+                            print(
+                                f"Desktop entry  : {'present' if st['desktop_file_present'] else 'missing'} "
+                                f"(managed={st.get('desktop_file_managed', False)}, {st['desktop_file_path']})"
                             )
                     print(
                         f"External units : systemd={st['systemd_unit_present']}, "

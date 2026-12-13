@@ -1,11 +1,17 @@
 #include "AsciiBridge.h"
+#include "ConfigStore.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTimer>
 
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 #define CHECK(cond, msg) \
     do { \
@@ -80,6 +86,51 @@ int main(int argc, char **argv)
     if (QDBusConnectionInterface *iface = bus.interface()) {
         CHECK(!iface->isServiceRegistered(QStringLiteral("org.ascii.luffy.Control")).value(),
               "org.ascii.luffy.Control must be released after unregisterHost()");
+    }
+
+    // 4. ConfigStore sanitization & corrupt JSON recovery
+    {
+        QTemporaryDir tmpDir;
+        CHECK(tmpDir.isValid(), "QTemporaryDir should be valid");
+        const QByteArray prevXdg = qgetenv("XDG_CONFIG_HOME");
+        const bool hadXdg = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", tmpDir.path().toUtf8());
+
+        QDir(tmpDir.path()).mkpath(QStringLiteral("ascii-wallpaper"));
+        const QString cfgPath = tmpDir.filePath(QStringLiteral("ascii-wallpaper/config.json"));
+        {
+            QFile corrupt(cfgPath);
+            CHECK(corrupt.open(QIODevice::WriteOnly), "Open corrupt config");
+            corrupt.write("{invalid json!!!");
+        }
+        ConfigStore store;
+        const QVariantMap recovered = store.load();
+        CHECK(recovered.value(QStringLiteral("CharSize")).toInt() == 9,
+              "Corrupt JSON must fall back to default CharSize");
+
+        QVariantMap dirty;
+        dirty[QStringLiteral("CharSize")] = 999;
+        dirty[QStringLiteral("Density")] = std::numeric_limits<double>::quiet_NaN();
+        dirty[QStringLiteral("Gamma")] = std::numeric_limits<double>::infinity();
+        dirty[QStringLiteral("Contrast")] = -5.0;
+        CHECK(store.save(dirty), "ConfigStore::save should succeed");
+        const QVariantMap clean = store.load();
+        CHECK(clean.value(QStringLiteral("CharSize")).toInt() == 28,
+              "CharSize must clamp to 28");
+        CHECK(std::isfinite(clean.value(QStringLiteral("Density")).toDouble())
+                  && clean.value(QStringLiteral("Density")).toDouble() == 1.0,
+              "NaN Density must be rejected and keep default");
+        CHECK(std::isfinite(clean.value(QStringLiteral("Gamma")).toDouble())
+                  && clean.value(QStringLiteral("Gamma")).toDouble() == 1.0,
+              "Inf Gamma must be rejected and keep default");
+        CHECK(clean.value(QStringLiteral("Contrast")).toDouble() == 0.4,
+              "Contrast must clamp to lower bound 0.4");
+
+        if (hadXdg) {
+            qputenv("XDG_CONFIG_HOME", prevXdg);
+        } else {
+            qunsetenv("XDG_CONFIG_HOME");
+        }
     }
 
     std::printf("[ascii-dbus-test] All standalone AsciiBridge unit assertions passed.\n");

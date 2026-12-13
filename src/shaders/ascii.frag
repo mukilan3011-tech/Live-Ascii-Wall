@@ -126,7 +126,8 @@ void main() {
     float lum = mix(percepL, minL, inkWeight);
 
     // Apply gamma, contrast, brightness
-    lum = pow(max(lum, 0.0), 1.0 / gamma);
+    float invGamma = 1.0 / gamma;
+    lum = pow(max(lum, 0.0), invGamma);
     lum = clamp((lum - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
 
     // Density shapes tonal fill & black cutoff
@@ -135,17 +136,22 @@ void main() {
     adjusted = pow(adjusted, 1.0 / density);
 
     float gIdx = floor(clamp(adjusted, 0.0, 0.9999) * glyphCount);
+    if (gIdx <= 0.5) {
+        fragColor = vec4(0.0, 0.0, 0.0, qt_Opacity);
+        return;
+    }
 
-    float glyphAlpha = 0.0;
-    if (gIdx > 0.5) {
-        float slotU = mix(0.06, 0.94, localUV.x);
-        float slotV = mix(0.03, 0.97, localUV.y);
-        vec2 atlasUV = vec2((gIdx + slotU) / glyphCount, slotV);
-        glyphAlpha = texture(uAtlas, atlasUV).a;
+    float slotU = mix(0.06, 0.94, localUV.x);
+    float slotV = mix(0.03, 0.97, localUV.y);
+    vec2 atlasUV = vec2((gIdx + slotU) / glyphCount, slotV);
+    float glyphAlpha = texture(uAtlas, atlasUV).a;
+    if (glyphAlpha <= 0.001) {
+        fragColor = vec4(0.0, 0.0, 0.0, qt_Opacity);
+        return;
     }
 
     // Preserve exact original RGB video colors per cell
-    vec3 rgbAdj = pow(max(avgRGB, vec3(0.0)), vec3(1.0 / gamma));
+    vec3 rgbAdj = pow(max(avgRGB, vec3(0.0)), vec3(invGamma));
     rgbAdj = clamp((rgbAdj - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0);
     float inkScale = (percepL > 0.001) ? clamp(mix(1.0, minL / percepL, inkWeight * 0.65), 0.2, 1.0) : 1.0;
 

@@ -188,6 +188,20 @@ Item {
         muted: root.liveMuted
     }
 
+    property int decodeRetryCount: 0
+
+    Timer {
+        id: decodeRecoveryTimer
+        interval: 1500
+        repeat: false
+        onTriggered: {
+            if (!root.livePaused && !root.explicitStopped && root.activeVideoUrl.toString().length > 0) {
+                mediaPlayer.stop()
+                mediaPlayer.play()
+            }
+        }
+    }
+
     MediaPlayer {
         id: mediaPlayer
         source: root.activeVideoUrl
@@ -197,12 +211,20 @@ Item {
         videoOutput: videoOut
 
         onSourceChanged: {
+            root.decodeRetryCount = 0
+            decodeRecoveryTimer.stop()
             if (!root.livePaused && !root.explicitStopped && source.toString().length > 0) {
                 play()
             }
             root.publishTelemetry()
         }
-        onPlaybackStateChanged: root.publishTelemetry()
+        onPlaybackStateChanged: {
+            if (playbackState === MediaPlayer.PlayingState) {
+                root.decodeRetryCount = 0
+                root.internalErrorText = ""
+            }
+            root.publishTelemetry()
+        }
         onDurationChanged: root.publishTelemetry()
         onMediaStatusChanged: {
             if (mediaStatus === MediaPlayer.EndOfMedia) {
@@ -220,6 +242,11 @@ Item {
         onErrorOccurred: function(error, errorString) {
             root.internalErrorText = errorString || ("Media error (" + error + ")")
             console.warn("org.ascii.luffy MediaPlayer error:", error, errorString)
+            if (!root.livePaused && !root.explicitStopped && root.decodeRetryCount < 3
+                && root.activeVideoUrl.toString().length > 0) {
+                root.decodeRetryCount += 1
+                decodeRecoveryTimer.restart()
+            }
             root.publishTelemetry()
         }
     }

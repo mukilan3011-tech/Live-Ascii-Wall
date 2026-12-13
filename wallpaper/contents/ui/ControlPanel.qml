@@ -426,7 +426,7 @@ Item {
                         panel.gamma,
                         panel.fitMode,
                         panel.renderQuality,
-                        1.0
+                        0.0
                     )
 
                     fragmentShader: Qt.resolvedUrl("../shaders/ascii.frag.qsb")
