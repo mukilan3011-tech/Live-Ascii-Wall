@@ -1,16 +1,12 @@
 # ⚡ ASCII LIVE WALLPAPER 2.0
 
-\<div align="center">
-
-\<img src="assets/ascii-frame.png" width="90%" alt="ASCII Live Wallpaper Preview">
+![ASCII Live Wallpaper Preview](assets/ascii-frame.png)
 
 ### Turn your desktop into an anime-inspired ASCII experience.
 
 A real-time, GPU-accelerated, full-color RGB video-to-ASCII wallpaper for **KDE Plasma 6 on Arch Linux**.
 
-**[Installation](#-installation) · [Features](#-features) · [Commands](#-cli-commands) · [Customization](#-customization)**
-
-\</div>
+**[Installation](#-installation) · [Features](#-features) · [Commands](#cli-commands) · [Customization](#-customization)**
 
 ---
 
@@ -22,65 +18,31 @@ ASCII Live Wallpaper transforms video frames into dynamic ASCII characters while
 
 ## ✨ FEATURES
 
-\<table> \<tr> \<td width="50%">
-
 ### 🎨 True RGB Colors
-
 Preserves the original video colors in every rendered ASCII character.
 
-\</td> \<td width="50%">
-
 ### ⚡ GPU Rendering
-
 Real-time rendering using Qt Quick RHI and GLSL shaders.
 
-\</td> \</tr> \<tr> \<td>
-
 ### 🎬 Video Playback
-
 Use supported video files without restarting Plasma.
 
-\</td> \<td>
-
 ### 🎛️ Playback Controls
-
 Play, pause, stop, seek, volume, mute, and looping.
 
-\</td>
-\</tr>
-\<tr>
-\<td>
-
 ### 🔧 Deep Customization
-
 Adjust character size, density, fonts, character sets, brightness, contrast, and gamma.
 
-\</td>
-\<td>
-
 ### 🖤 Dark Glass UI
-
 A minimal settings studio with a live ASCII preview.
 
-\</td>
-\</tr>
-\<tr>
-\<td>
-
 ### 🖥️ Quality Settings
-
 Choose rendering quality from Performance to Ultra.
 
-\</td>
-\<td>
-
 ### 🔄 Safe Restoration
-
 Back up and restore your previous KDE wallpaper configuration.
 
-\</td>
-\</tr>
-\</table>
+---
 
 ## 🚀 INSTALLATION
 
@@ -101,27 +63,25 @@ cd Live-Ascii-Wall
 
 The installer checks dependencies, requests approval before installing missing Arch packages, builds the required components, installs the Plasma wallpaper plugin, registers the CLI command, backs up your existing wallpaper, and activates ASCII Live Wallpaper.
 
-\<div align="center">
+**That's it. Your Luffy ASCII wallpaper is ready! ⚡**
 
-### That's it. Your Luffy ASCII wallpaper is ready! ⚡
-
-\</div>
+---
 
 ## CLI COMMANDS
 
 Control your wallpaper directly from the terminal.
 
-| Command                            | Action                          |
-| :--------------------------------- | :------------------------------ |
-| `ascii-wallpaper install`          | Install the wallpaper and CLI   |
-| `ascii-wallpaper settings`         | Open the settings studio        |
-| `ascii-wallpaper start`            | Activate the wallpaper          |
-| `ascii-wallpaper stop`             | Restore your previous wallpaper |
-| `ascii-wallpaper restart`          | Restart the wallpaper           |
-| `ascii-wallpaper status`           | Show wallpaper status           |
-| `ascii-wallpaper autostart status` | Inspect Plasma persistence      |
-| `ascii-wallpaper uninstall`        | Safely uninstall                |
-| `ascii-wallpaper help`             | Show available commands         |
+| Command | Action |
+| :--- | :--- |
+| `ascii-wallpaper install` | Install the wallpaper and CLI |
+| `ascii-wallpaper settings` | Open the settings studio |
+| `ascii-wallpaper start` | Activate the wallpaper |
+| `ascii-wallpaper stop` | Restore your previous wallpaper |
+| `ascii-wallpaper restart` | Restart the wallpaper |
+| `ascii-wallpaper status` | Show wallpaper status |
+| `ascii-wallpaper autostart status` | Inspect Plasma persistence |
+| `ascii-wallpaper uninstall` | Safely uninstall |
+| `ascii-wallpaper help` | Show available commands |
 
 ### Plasma 6 persistence
 
@@ -152,6 +112,8 @@ ascii-wallpaper restart
 ascii-wallpaper stop
 ```
 
+---
+
 ## 🖥️ OPTIONAL STANDALONE PREVIEW
 
 The rendering host also provides an optional standalone window preview. This is a renderer preview, not an additional supported desktop wallpaper integration.
@@ -170,14 +132,16 @@ ascii-wallpaper-host --backend window \
 ascii-wallpaper-host --backend window --fullscreen
 ```
 
-Window shortcuts:
+### Window shortcuts
 
-| Shortcut               | Action            |
-| :--------------------- | :---------------- |
-| `Esc` / `Q` / `Ctrl+Q` | Exit              |
-| `Space`                | Play / Pause      |
-| `M`                    | Mute / Unmute     |
-| `F`                    | Toggle fullscreen |
+| Shortcut | Action |
+| :--- | :--- |
+| `Esc` / `Q` / `Ctrl+Q` | Exit |
+| `Space` | Play / Pause |
+| `M` | Mute / Unmute |
+| `F` | Toggle fullscreen |
+
+---
 
 ## 🎛️ CUSTOMIZATION
 
@@ -196,28 +160,30 @@ Customize:
 - CRT scanline effects
 - Video playback and volume
 
+---
+
 ## 🖼️ PROJECT PREVIEW
 
-\<div align="center">
+![Real-time Luffy ASCII wallpaper preview](assets/ascii-frame.png)
 
-\<img src="assets/ascii-frame.png" width="90%" alt="Real-time Luffy ASCII wallpaper preview">
+*Real-time GPU-accelerated Luffy ASCII wallpaper.*
 
-*Real-time GPU-accelerated Luffy ASCII wallpaper*
-
-\</div>
+---
 
 ## 🛠️ TECHNOLOGY STACK
 
-| Technology   | Purpose                                   |
-| :----------- | :---------------------------------------- |
-| C++          | Native wallpaper and rendering components |
-| Qt 6 / QML   | Interface and Plasma integration          |
-| GLSL         | GPU ASCII rendering                       |
-| CMake        | Build configuration                       |
-| Ninja        | Build system                              |
-| FFmpeg       | Video decoding                            |
-| Python 3     | Wallpaper management and CLI              |
-| KDE Plasma 6 | Desktop integration                       |
+| Technology | Purpose |
+| :--- | :--- |
+| C++ | Native wallpaper and rendering components |
+| Qt 6 / QML | Interface and Plasma integration |
+| GLSL | GPU ASCII rendering |
+| CMake | Build configuration |
+| Ninja | Build system |
+| FFmpeg | Video decoding |
+| Python 3 | Wallpaper management and CLI |
+| KDE Plasma 6 | Desktop integration |
+
+---
 
 ## 📁 PROJECT STRUCTURE
 
@@ -246,6 +212,8 @@ Live-Ascii-Wall/
 └── README.md
 ```
 
+---
+
 ## 💻 SYSTEM REQUIREMENTS
 
 - Arch Linux
@@ -260,16 +228,20 @@ Live-Ascii-Wall/
 
 The installer checks required dependencies and requests approval before installing missing packages using pacman.
 
+---
+
 ## 📦 RELEASE SUPPORT
 
-| Platform                                | Status                    |
-| :-------------------------------------- | :------------------------ |
+| Platform | Status |
+| :--- | :--- |
 | **Arch Linux + KDE Plasma 6 (Wayland)** | Supported and live-tested |
-| KDE Plasma 6 on X11                     | Not live-tested           |
-| Arch Linux + other desktop environments | Unsupported in 2.0        |
-| Other Linux distributions               | Unsupported in 2.0        |
+| KDE Plasma 6 on X11 | Not live-tested |
+| Arch Linux + other desktop environments | Unsupported in 2.0 |
+| Other Linux distributions | Unsupported in 2.0 |
 
 The standalone window preview is an optional renderer mode, not a separately supported desktop integration.
+
+---
 
 ## 🔄 RECOVERY & UNINSTALLATION
 
@@ -300,8 +272,6 @@ The default uninstall preserves user configuration and wallpaper backup data. Fu
 
 ---
 
-\<div align="center">
-
 ## ⚡ MAKE YOUR DESKTOP DIFFERENT.
 
 **ASCII LIVE WALLPAPER 2.0**
@@ -309,5 +279,3 @@ The default uninstall preserves user configuration and wallpaper backup data. Fu
 Made with ❤️ for KDE Plasma 6.
 
 [GitHub Repository](https://github.com/mukilan3011-tech/Live-Ascii-Wall)
-
-\</div>
