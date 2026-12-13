@@ -58,7 +58,7 @@ cd Live-Ascii-Wall
 ### 2. Install
 
 ```bash
-./scripts/ascii-wallpaper install
+./scripts/install.sh
 ```
 
 The installer checks dependencies, requests approval before installing missing Arch packages, builds the required components, installs the Plasma wallpaper plugin, registers the CLI command, backs up your existing wallpaper, and activates ASCII Live Wallpaper.
