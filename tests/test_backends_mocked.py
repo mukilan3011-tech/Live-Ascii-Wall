@@ -37,12 +37,12 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             self.assertEqual(distro.id, "arch")
             self.assertEqual(env_info.desktop, "plasma6")
 
-    def test_unsupported_desktops_rejected_including_hyprland(self) -> None:
+    def test_hyprland_rejected_until_new_backend_implemented(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             os_rel = Path(d) / "os-release"
             os_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
 
-            with self.assertRaises(BackendUnsupportedError) as ctx:
+            with self.assertRaises(BackendUnsupportedError):
                 wallpaper_ctl.select_backend(
                     env={
                         "XDG_CURRENT_DESKTOP": "Hyprland",
@@ -52,8 +52,6 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
                     os_release_path=os_rel,
                     running_processes={"Hyprland"},
                 )
-            self.assertIn("hyprland", str(ctx.exception).lower())
-            self.assertIn("plasma6", str(ctx.exception).lower())
 
     def test_blocked_and_unsupported_sessions_raise_informative_error(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -80,13 +78,12 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
     def test_cli_detect_json(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = wallpaper_ctl.main(["--backend", "hyprland", "detect", "--json"])
+            rc = wallpaper_ctl.main(["--backend", "plasma6", "detect", "--json"])
         self.assertEqual(rc, 0)
         parsed = json.loads(buf.getvalue())
-        self.assertEqual(parsed["desktop"]["desktop"], "hyprland")
-        self.assertFalse(parsed["compatibility"]["implemented"])
-        self.assertFalse(parsed["compatibility"]["verified"])
-        self.assertEqual(parsed["compatibility"]["status_label"], "unsupported")
+        self.assertEqual(parsed["desktop"]["desktop"], "plasma6")
+        self.assertTrue(parsed["compatibility"]["implemented"])
+        self.assertTrue(parsed["compatibility"]["verified"])
 
     def test_cli_dispatches_to_selected_backend(self) -> None:
         fake_backend = mock.MagicMock(spec=Plasma6Backend)
@@ -116,7 +113,7 @@ class TestBackendSelectionAndDispatch(unittest.TestCase):
             fake_backend.validate_restoration.assert_called_once()
 
     def test_cli_returns_exit_code_2_for_unimplemented_backend(self) -> None:
-        for unsupported in ("gnome", "hyprland"):
+        for unsupported in ("gnome", "cosmic"):
             with self.subTest(backend=unsupported):
                 err = io.StringIO()
                 with redirect_stderr(err):

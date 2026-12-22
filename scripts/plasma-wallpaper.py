@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ PLUGIN_ID = "org.ascii.luffy"
 APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_CONFIG_FILE = Path.home() / ".config" / "ascii-wallpaper" / "config.json"
+DEFAULT_AUTOSTART_PREF_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "autostart.json"
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -121,6 +123,103 @@ print(JSON.stringify(result));
     if not raw:
         return []
     return json.loads(raw)
+
+
+def find_persisted_wallpaper_containments(rc_path: Path, plugin_id: str = PLUGIN_ID) -> list[str]:
+    """Return containment IDs in plasma-org.kde.plasma.desktop-appletsrc using plugin_id."""
+    if not rc_path.exists():
+        return []
+    ids: list[str] = []
+    current_cid: str | None = None
+    header_re = re.compile(r"^\[Containments\]\[([^\]]+)\]$")
+    lines = rc_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for raw_line in lines:
+        line = raw_line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            m = header_re.match(line)
+            current_cid = m.group(1) if m else None
+        elif current_cid is not None and "=" in line:
+            k, v = line.split("=", 1)
+            if k.strip() == "wallpaperplugin" and v.strip() == plugin_id:
+                ids.append(current_cid)
+    return ids
+
+
+def set_persisted_containment_plugins(rc_path: Path, updates: dict[str, str]) -> int:
+    """Atomically update wallpaperplugin= only for specified [Containments][<id>] sections."""
+    if not updates or not rc_path.exists():
+        return 0
+    if rc_path.is_symlink():
+        raise RuntimeError(f"Refusing to modify symlinked Plasma config file: {rc_path}")
+    raw_text = rc_path.read_text(encoding="utf-8")
+    lines = raw_text.splitlines(keepends=True)
+    header_re = re.compile(r"^\[Containments\]\[([^\]]+)\]$")
+    current_cid: str | None = None
+    changed = 0
+    out: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            m = header_re.match(stripped)
+            current_cid = m.group(1) if m else None
+            out.append(line)
+            continue
+
+        if current_cid is not None and current_cid in updates and "=" in stripped:
+            k, v = stripped.split("=", 1)
+            if k.strip() == "wallpaperplugin":
+                target_plugin = updates[current_cid]
+                if v.strip() != target_plugin:
+                    newline = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+                    out.append(f"wallpaperplugin={target_plugin}{newline}")
+                    changed += 1
+                    continue
+        out.append(line)
+
+    if changed > 0:
+        atomic_write_text(rc_path, "".join(out))
+    return changed
+
+
+def remove_persisted_plugin_references(
+    rc_path: Path,
+    backup_desktops: list[dict[str, Any]] | None = None,
+    plugin_id: str = PLUGIN_ID,
+) -> list[str]:
+    """Replace any persisted wallpaperplugin=plugin_id entries using backup plugins (default org.kde.image)."""
+    stale_ids = find_persisted_wallpaper_containments(rc_path, plugin_id)
+    if not stale_ids:
+        return []
+    backup_map: dict[str, str] = {}
+    for entry in backup_desktops or []:
+        cid = str(entry.get("id", ""))
+        prev = str(entry.get("wallpaperPlugin") or "").strip()
+        if cid and prev and prev != plugin_id:
+            backup_map[cid] = prev
+    updates = {cid: backup_map.get(cid, "org.kde.image") for cid in stale_ids}
+    set_persisted_containment_plugins(rc_path, updates)
+    return find_persisted_wallpaper_containments(rc_path, plugin_id)
+
+
+def wait_for_persisted_state(
+    rc_path: Path,
+    *,
+    expect_present: bool,
+    plugin_id: str = PLUGIN_ID,
+    timeout_sec: float = 1.5,
+) -> list[str]:
+    """Poll appletsrc briefly for Plasma's async KConfig flush."""
+    deadline = time.monotonic() + timeout_sec
+    ids = find_persisted_wallpaper_containments(rc_path, plugin_id)
+    while time.monotonic() < deadline:
+        if expect_present and ids:
+            return ids
+        if not expect_present and not ids:
+            return ids
+        time.sleep(0.15)
+        ids = find_persisted_wallpaper_containments(rc_path, plugin_id)
+    return ids
 
 
 def parse_applets_wallpaper_sections(rc_path: Path) -> dict[str, dict[str, dict[str, dict[str, str]]]]:
@@ -347,6 +446,34 @@ def cmd_activate(args: argparse.Namespace) -> int:
     cfg: dict[str, Any] = {}
     if args.video_path is not None:
         cfg["VideoPath"] = "" if args.video_path == "" else validate_video_file(args.video_path)
+        # Apply saved manual profile or deterministic auto profile for this video
+        # unless explicit visual overrides were passed on the command line.
+        if cfg["VideoPath"]:
+            explicit_visual = any(
+                val is not None
+                for val in (
+                    args.char_size,
+                    args.density,
+                    args.contrast,
+                    args.brightness,
+                    args.gamma,
+                    args.edge_boost,
+                    args.scanlines,
+                    args.scanline_intensity,
+                    args.render_quality,
+                )
+            )
+            if not explicit_visual:
+                try:
+                    sys.path.insert(0, str(Path(__file__).resolve().parent))
+                    import video_profiles
+
+                    prof = video_profiles.get_or_create_profile(cfg["VideoPath"])
+                    if prof.get("valid") and isinstance(prof.get("activeProfile"), dict):
+                        for pk, pv in prof["activeProfile"].items():
+                            cfg[pk] = pv
+                except Exception as exc:
+                    print(f"Warning: could not apply automatic profile for {cfg['VideoPath']}: {exc}", file=sys.stderr)
     if args.char_size is not None:
         cfg["CharSize"] = int(args.char_size)
     if args.density is not None:
@@ -405,6 +532,12 @@ def cmd_activate(args: argparse.Namespace) -> int:
         raise RuntimeError(f"Activation verification failed for desktops: {inactive}")
 
     print(f"Activated {PLUGIN_ID} on {len(after)} desktop screen(s).")
+    if APPLETS_RC.is_file():
+        persisted_ids = wait_for_persisted_state(APPLETS_RC, expect_present=True, plugin_id=PLUGIN_ID)
+        active_ids = [str(d["id"]) for d in after if d.get("id") is not None]
+        missing_ids = [cid for cid in active_ids if cid not in persisted_ids]
+        if missing_ids:
+            set_persisted_containment_plugins(APPLETS_RC, {cid: PLUGIN_ID for cid in missing_ids})
     return 0
 
 
@@ -450,7 +583,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
     run_plasma_script("\n".join(lines))
 
-    # Verify restoration
+    # Verify restoration in live Plasma session
     after = query_live_desktops()
     mismatches = [
         d for d in after if d.get("wallpaperPlugin") != expected.get(d["id"])
@@ -458,11 +591,76 @@ def cmd_restore(args: argparse.Namespace) -> int:
     if mismatches:
         raise RuntimeError(f"Restoration verification failed: {mismatches}")
 
+    # Ensure persistent Plasma containment config no longer selects org.ascii.luffy
+    if APPLETS_RC.exists():
+        remaining = wait_for_persisted_state(APPLETS_RC, expect_present=False, plugin_id=PLUGIN_ID)
+        if remaining:
+            remaining = remove_persisted_plugin_references(
+                APPLETS_RC,
+                backup_desktops=saved_desktops,
+                plugin_id=PLUGIN_ID,
+            )
+            if remaining:
+                raise RuntimeError(
+                    f"Persistent configuration cleanup failed: {PLUGIN_ID} still present in "
+                    f"containment(s) {remaining} of {APPLETS_RC}."
+                )
+
     for d in after:
         img = d.get("general", {}).get("Image", "")
         desc = f"{d['wallpaperPlugin']}" + (f" ({img})" if img else "")
         print(f"Restored desktop {d['id']} (screen {d['screen']}) -> {desc}")
 
+    return 0
+
+
+def wait_for_plasma_dbus(timeout_sec: float = 15.0) -> bool:
+    """Wait briefly during KDE login for org.kde.plasmashell D-Bus to become ready."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() <= deadline:
+        try:
+            desktops = query_live_desktops()
+            if desktops:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def cmd_apply_login_policy(args: argparse.Namespace) -> int:
+    """Reconcile the active Plasma wallpaper at login to match the saved autostart preference."""
+    pref_file = Path(args.pref_file)
+    state_file = Path(args.state_file)
+
+    enabled = False
+    if pref_file.is_file() and not pref_file.is_symlink():
+        try:
+            data = json.loads(pref_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("enabled"), bool):
+                enabled = data["enabled"]
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Warning: could not read autostart preference {pref_file}: {exc}", file=sys.stderr)
+            enabled = False
+
+    if not wait_for_plasma_dbus(timeout_sec=float(args.timeout)):
+        raise RuntimeError("Timed out waiting for KDE Plasma D-Bus (org.kde.plasmashell) during login reconciliation.")
+
+    if enabled:
+        act_args = build_parser().parse_args(["activate"])
+        return cmd_activate(act_args)
+
+    # Autostart disabled: restore previous wallpaper if backup exists, otherwise switch away from org.ascii.luffy
+    if state_file.is_file():
+        res_args = build_parser().parse_args(["restore", "--state-file", str(state_file)])
+        return cmd_restore(res_args)
+
+    run_plasma_script(
+        f'for (var d of desktops()) {{ if (d.wallpaperPlugin === "{PLUGIN_ID}") '
+        f'{{ d.wallpaperPlugin = "org.kde.image"; }} }}'
+    )
+    if APPLETS_RC.exists() and not APPLETS_RC.is_symlink():
+        remove_persisted_plugin_references(APPLETS_RC, backup_desktops=None, plugin_id=PLUGIN_ID)
     return 0
 
 
@@ -505,6 +703,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_res = sub.add_parser("restore", help="Restore saved previous desktop wallpaper configuration.")
     s_res.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
     s_res.set_defaults(func=cmd_restore)
+
+    s_login = sub.add_parser("apply-login-policy", help="Apply saved autostart preference during KDE login.")
+    s_login.add_argument("--pref-file", default=str(DEFAULT_AUTOSTART_PREF_FILE))
+    s_login.add_argument("--state-file", default=str(DEFAULT_STATE_FILE))
+    s_login.add_argument("--timeout", type=float, default=15.0)
+    s_login.set_defaults(func=cmd_apply_login_policy)
 
     return p
 

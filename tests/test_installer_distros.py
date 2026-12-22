@@ -112,6 +112,8 @@ esac
         env = {
             "HOME": str(home),
             "PATH": str(stub_bin),
+            "XDG_CURRENT_DESKTOP": "KDE",
+            "XDG_SESSION_DESKTOP": "KDE",
             "KDE_SESSION_VERSION": "6",
             "ASCII_WALLPAPER_OS_RELEASE": str(os_rel),
             "DBUS_SESSION_BUS_ADDRESS": "",

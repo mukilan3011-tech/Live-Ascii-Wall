@@ -96,7 +96,7 @@ case "$CMD" in
         printf "\n"
         BORDER=$(printf '%46s' '' | sed 's/ /═/g')
         TITLE="ASCII LIVE WALLPAPER"
-        SUBTITLE="KDE PLASMA 6"
+        SUBTITLE="ARCH LINUX • KDE PLASMA 6"
 
         printf "${PURPLE}  ╔%s╗${RESET}\n" "$BORDER"
         printf "${PURPLE}  ║%*s%s%*s║${RESET}\n" \
@@ -117,7 +117,7 @@ case "$CMD" in
         printf "    ${WHITE}stop${RESET}         Restore previous wallpaper\n"
         printf "    ${WHITE}restart${RESET}      Restart ASCII wallpaper\n"
         printf "    ${WHITE}status${RESET}       Show live status dashboard\n"
-        printf "    ${WHITE}autostart${RESET}    Show login persistence status\n"
+        printf "    ${WHITE}autostart${RESET}    Inspect or manage login autostart\n"
         printf "    ${WHITE}uninstall${RESET}    Remove installed components\n"
         printf "    ${WHITE}help${RESET}         Display this help screen\n"
 
@@ -128,7 +128,7 @@ case "$CMD" in
         printf "    ascii-wallpaper status\n"
         printf "    ascii-wallpaper stop\n"
 
-        printf "\n${GRAY}  ASCII Wallpaper • Made for KDE Plasma 6${RESET}\n\n"
+        printf "\n${GRAY}  ASCII Wallpaper • Arch Linux (KDE Plasma 6)${RESET}\n\n"
         ;;
 
     *)

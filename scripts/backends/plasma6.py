@@ -25,6 +25,9 @@ DEFAULT_PLASMA_SCRIPT = Path(__file__).resolve().parent.parent / "plasma-wallpap
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_PLASMA_ENV_FILE = Path.home() / ".config" / "plasma-workspace" / "env" / "ascii-wallpaper.sh"
+DEFAULT_AUTOSTART_PREF_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "autostart.json"
+AUTOSTART_DESKTOP_NAME = "ascii-wallpaper.desktop"
+AUTOSTART_MANAGED_MARKER = "X-ASCII-Wallpaper-Managed=true"
 ENV_OWNERSHIP_MARKER = "# Managed by ASCII-Wallpaper installer"
 
 
@@ -51,6 +54,7 @@ class Plasma6Backend(DesktopBackend):
         plasma_env_file: Path | None = None,
         systemd_user_dir: Path | None = None,
         xdg_autostart_dir: Path | None = None,
+        autostart_pref_file: Path | None = None,
     ) -> None:
         self.script_path = Path(script_path) if script_path else DEFAULT_PLASMA_SCRIPT
         self.default_state_file = Path(default_state_file) if default_state_file else DEFAULT_STATE_FILE
@@ -59,6 +63,7 @@ class Plasma6Backend(DesktopBackend):
         self.plasma_env_file = Path(plasma_env_file) if plasma_env_file else DEFAULT_PLASMA_ENV_FILE
         self.systemd_user_dir = Path(systemd_user_dir) if systemd_user_dir else (Path.home() / ".config" / "systemd" / "user")
         self.xdg_autostart_dir = Path(xdg_autostart_dir) if xdg_autostart_dir else (Path.home() / ".config" / "autostart")
+        self.autostart_pref_file = Path(autostart_pref_file) if autostart_pref_file else DEFAULT_AUTOSTART_PREF_FILE
 
     def _dbus_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -113,25 +118,130 @@ class Plasma6Backend(DesktopBackend):
         """Inspect plasma-org.kde.plasma.desktop-appletsrc for persisted org.ascii.luffy containments."""
         if not self.applets_rc_path.is_file():
             return []
-        ids: list[str] = []
-        current_cid: str | None = None
+        mod = _load_plasma_module(self.script_path)
         try:
-            lines = self.applets_rc_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return list(mod.find_persisted_wallpaper_containments(self.applets_rc_path, PLUGIN_ID))
         except OSError as exc:
             raise BackendCommandError(
                 f"Cannot read Plasma containment configuration "
                 f"{self.applets_rc_path}: {exc}"
             ) from exc
-        for raw_line in lines:
-            line = raw_line.strip()
-            if line.startswith("[") and line.endswith("]"):
-                if line.startswith("[Containments][") and line.count("][") == 1:
-                    current_cid = line[len("[Containments]["):-1]
-                else:
-                    current_cid = None
-            elif current_cid is not None and line == f"wallpaperplugin={PLUGIN_ID}":
-                ids.append(current_cid)
-        return ids
+
+    def _read_backup_desktops(self, state_file: Path | None = None) -> list[dict[str, Any]]:
+        sf = self._resolve_state_file(state_file)
+        if not sf.is_file():
+            return []
+        try:
+            data = json.loads(sf.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        desktops = data.get("desktops", [])
+        return desktops if isinstance(desktops, list) else []
+
+    def _clear_persisted_containments(self, state_file: Path | None = None) -> list[str]:
+        """Remove persisted org.ascii.luffy references from appletsrc using backup plugins when available."""
+        if not self.applets_rc_path.exists():
+            return []
+        mod = _load_plasma_module(self.script_path)
+        backup_desktops = self._read_backup_desktops(state_file)
+        try:
+            return list(
+                mod.remove_persisted_plugin_references(
+                    self.applets_rc_path,
+                    backup_desktops=backup_desktops,
+                    plugin_id=PLUGIN_ID,
+                )
+            )
+        except Exception as exc:
+            raise BackendCommandError(
+                f"Failed to update Plasma containment configuration {self.applets_rc_path}: {exc}"
+            ) from exc
+
+    def _autostart_desktop_path(self) -> Path:
+        return self.xdg_autostart_dir / AUTOSTART_DESKTOP_NAME
+
+    def _read_autostart_pref(self) -> tuple[bool | None, bool]:
+        """Return (enabled_or_none, pref_file_valid)."""
+        pf = self.autostart_pref_file
+        if pf.is_symlink():
+            return None, False
+        if not pf.is_file():
+            return None, False
+        try:
+            data = json.loads(pf.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None, False
+        if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+            return None, False
+        return data["enabled"], True
+
+    def _write_autostart_pref(self, enabled: bool) -> None:
+        pf = self.autostart_pref_file
+        if pf.is_symlink():
+            raise BackendCommandError(f"Refusing to write symlinked autostart preference file: {pf}")
+        mod = _load_plasma_module(self.script_path)
+        payload = {
+            "version": 1,
+            "project": "ASCII-Wallpaper",
+            "backend": self.name,
+            "enabled": bool(enabled),
+        }
+        try:
+            mod.atomic_write_text(pf, json.dumps(payload, indent=2) + "\n")
+        except OSError as exc:
+            raise BackendCommandError(f"Failed to write autostart preference file {pf}: {exc}") from exc
+
+    def _is_managed_autostart_entry(self) -> bool:
+        entry = self._autostart_desktop_path()
+        if entry.is_symlink() or not entry.is_file():
+            return False
+        try:
+            text = entry.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return AUTOSTART_MANAGED_MARKER in text.splitlines()
+
+    def _install_autostart_entry(self) -> None:
+        entry = self._autostart_desktop_path()
+        if entry.is_symlink():
+            raise BackendCommandError(f"Refusing to overwrite symlinked autostart entry: {entry}")
+        if entry.exists() and not self._is_managed_autostart_entry():
+            raise BackendCommandError(
+                f"Refusing to overwrite unmanaged autostart entry without ownership marker: {entry}"
+            )
+        mod = _load_plasma_module(self.script_path)
+        import shlex
+
+        exec_cmd = " ".join(
+            shlex.quote(part)
+            for part in (
+                self.python_executable,
+                str(self.script_path),
+                "apply-login-policy",
+                "--pref-file",
+                str(self.autostart_pref_file),
+                "--state-file",
+                str(self.default_state_file),
+            )
+        )
+        content = "\n".join(
+            [
+                "[Desktop Entry]",
+                "Type=Application",
+                "Name=ASCII Live Wallpaper (KDE Login Policy)",
+                "Comment=Apply ASCII Wallpaper login preference on KDE Plasma 6",
+                f"Exec={exec_cmd}",
+                "OnlyShowIn=KDE;",
+                "X-KDE-autostart-phase=2",
+                "Terminal=false",
+                "NoDisplay=true",
+                AUTOSTART_MANAGED_MARKER,
+            ]
+        ) + "\n"
+        try:
+            mod.atomic_write_text(entry, content)
+        except OSError as exc:
+            raise BackendCommandError(f"Failed to write KDE login policy entry {entry}: {exc}") from exc
 
     def autostart_status(self) -> dict[str, Any]:
         persisted_ids = self._persisted_containment_ids()
@@ -152,27 +262,48 @@ class Plasma6Backend(DesktopBackend):
                 env_managed = False
 
         systemd_unit = self.systemd_user_dir / "ascii-wallpaper.service"
-        xdg_entry = self.xdg_autostart_dir / "ascii-wallpaper.desktop"
-        persisted = len(persisted_ids) > 0
+        xdg_entry = self._autostart_desktop_path()
+        xdg_present = xdg_entry.exists() or xdg_entry.is_symlink()
+        xdg_managed = self._is_managed_autostart_entry()
+        pref_enabled, pref_valid = self._read_autostart_pref()
+        applets_persisted = len(persisted_ids) > 0
+
+        if pref_valid and pref_enabled is not None:
+            effective_enabled = pref_enabled
+            persistence_verified = xdg_managed
+        else:
+            effective_enabled = applets_persisted
+            persistence_verified = False
+
+        next_login_wallpaper = (
+            f"ASCII Wallpaper ({PLUGIN_ID})" if effective_enabled else "Previous KDE wallpaper"
+        )
 
         details: dict[str, Any] = {
             "backend": self.name,
-            "mechanism": "plasma6-native",
-            "independent_autostart": False,
-            "enabled": persisted,
-            "persisted": persisted,
+            "mechanism": "plasma6-login-policy",
+            "independent_autostart": True,
+            "enabled": effective_enabled,
+            "autostart_enabled": effective_enabled,
+            "preference_valid": pref_valid,
+            "persistence_verified": persistence_verified,
+            "next_login_wallpaper": next_login_wallpaper,
+            "persisted": applets_persisted,
+            "will_restore_on_login": effective_enabled,
             "live_active": live_active,
             "persisted_containments": persisted_ids,
+            "autostart_pref_path": str(self.autostart_pref_file),
             "env_script_present": env_present,
             "env_script_managed": env_managed,
             "env_script_path": str(self.plasma_env_file),
             "systemd_unit_present": systemd_unit.exists() or systemd_unit.is_symlink(),
-            "xdg_autostart_present": xdg_entry.exists() or xdg_entry.is_symlink(),
+            "xdg_autostart_present": xdg_present,
+            "xdg_autostart_managed": xdg_managed,
+            "xdg_autostart_path": str(xdg_entry),
             "explanation": (
-                "KDE Plasma 6 persists the active wallpaper plugin in its containment configuration "
-                "(plasma-org.kde.plasma.desktop-appletsrc). Independent autostart is not used on Plasma 6: "
-                "'ascii-wallpaper start' activates and persists the wallpaper across logins, and "
-                "'ascii-wallpaper stop' restores the previous wallpaper and removes persistence."
+                "Runtime wallpaper state ('start'/'stop') is decoupled from login persistence "
+                "('autostart enable'/'disable') using a saved preference and a KDE login policy hook "
+                "that survives Plasma's in-memory KConfig shutdown flush."
             ),
         }
         if live_error:
@@ -181,60 +312,58 @@ class Plasma6Backend(DesktopBackend):
             )
         return details
 
-    def autostart_enable(self) -> tuple[bool, str]:
+    def autostart_enable(self, state_file: Path | None = None) -> tuple[bool, str]:
+        sf = self._resolve_state_file(state_file)
         st = self.autostart_status()
-        if st["persisted"]:
-            return (
-                True,
-                "KDE Plasma 6 already persists the active ASCII wallpaper natively in its containment "
-                "configuration (no systemd service or XDG autostart file is created).",
-            )
-        if st["live_active"] is True:
-            return (
-                False,
-                "ASCII wallpaper is active in the live Plasma session, but persistence is not yet confirmed "
-                "in plasma-org.kde.plasma.desktop-appletsrc. Wait for Plasma config sync or run "
-                "'ascii-wallpaper start' to persist it natively across logins.",
-            )
-        if st["live_active"] is None:
-            return (
-                False,
-                "ASCII wallpaper persistence is not configured in plasma-org.kde.plasma.desktop-appletsrc, "
-                "and the live Plasma session could not be queried. Run 'ascii-wallpaper start' inside an "
-                "active Plasma 6 session to activate and persist it.",
-            )
-        return (
-            False,
-            "KDE Plasma 6 does not support independent autostart while keeping another wallpaper active. "
-            "Run 'ascii-wallpaper start' to activate and persist the ASCII wallpaper across logins.",
-        )
 
-    def autostart_disable(self) -> tuple[bool, str]:
-        st = self.autostart_status()
-        if st["persisted"]:
+        # Keep live ASCII Wallpaper running uninterrupted if already active; activate only if stopped
+        if st["live_active"] is False:
+            try:
+                self.start(state_file=sf)
+            except (BackendCommandError, BackupMissingError, RestorationError) as exc:
+                return (False, f"Failed to activate ASCII wallpaper while enabling autostart: {exc}")
+
+        try:
+            self._write_autostart_pref(True)
+            self._install_autostart_entry()
+        except BackendCommandError as exc:
+            return (False, f"Failed to persist autostart enabled preference: {exc}")
+
+        after = self.autostart_status()
+        if not after["autostart_enabled"] or not after["persistence_verified"]:
             return (
                 False,
-                "KDE Plasma 6 couples login persistence to the active containment wallpaper. "
-                "Run 'ascii-wallpaper stop' to restore the previous wallpaper and remove persistence.",
-            )
-        if st["live_active"] is True:
-            return (
-                False,
-                "Containment persistence is not confirmed in plasma-org.kde.plasma.desktop-appletsrc, "
-                "but ASCII wallpaper is still active in the live Plasma session. Run 'ascii-wallpaper stop' "
-                "to restore the previous wallpaper.",
-            )
-        if st["live_active"] is None:
-            return (
-                False,
-                "Containment persistence is absent from plasma-org.kde.plasma.desktop-appletsrc, "
-                "but the live Plasma session could not be verified. Run 'ascii-wallpaper stop' if the "
-                "ASCII wallpaper is currently active.",
+                "Autostart preference could not be verified after writing KDE login policy files.",
             )
         return (
             True,
-            "ASCII wallpaper persistence is already inactive on KDE Plasma 6 (no systemd service or "
-            "XDG autostart entry is configured).",
+            "Autostart enabled and verified: ASCII Wallpaper will be active after the next KDE Plasma login.",
+        )
+
+    def autostart_disable(self, state_file: Path | None = None) -> tuple[bool, str]:
+        _ = state_file
+        try:
+            self._write_autostart_pref(False)
+            self._install_autostart_entry()
+        except BackendCommandError as exc:
+            return (False, f"Failed to persist autostart disabled preference: {exc}")
+
+        after = self.autostart_status()
+        if after["autostart_enabled"] or not after["persistence_verified"]:
+            return (
+                False,
+                "Autostart disabled preference could not be verified after writing KDE login policy files.",
+            )
+
+        if after["live_active"] is True:
+            return (
+                True,
+                "Autostart disabled and verified. ASCII Wallpaper remains running for this session, "
+                "and your previous KDE wallpaper will be restored on the next login.",
+            )
+        return (
+            True,
+            "Autostart disabled and verified. Your previous KDE wallpaper will be active on the next login.",
         )
 
     def backup_previous(self, state_file: Path | None = None) -> None:

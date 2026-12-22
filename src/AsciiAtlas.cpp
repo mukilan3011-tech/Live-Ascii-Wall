@@ -8,7 +8,10 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
+#include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
 
@@ -343,6 +346,14 @@ QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
     return res;
 }
 
+QUrl AsciiAtlas::localFileUrl(const QString &path) const
+{
+    if (path.isEmpty()) {
+        return {};
+    }
+    return QUrl::fromLocalFile(path);
+}
+
 QString AsciiAtlas::rampForPreset(const QString &preset, const QString &customChars)
 {
     if (preset == QLatin1String("custom")) {
@@ -483,4 +494,135 @@ void AsciiAtlas::generateAtlas()
     }
 
     m_atlasUrl = QUrl::fromLocalFile(filePath);
+}
+
+namespace {
+
+QString resolveVideoPathLocal(const QString &pathOrUrl, const QUrl &defaultUrl)
+{
+    QString raw = pathOrUrl.trimmed();
+    if (raw.isEmpty()) {
+        return defaultUrl.isLocalFile() ? defaultUrl.toLocalFile() : QString();
+    }
+    if (raw.startsWith(QLatin1String("file://"))) {
+        const QUrl url(raw);
+        if (url.isLocalFile()) {
+            return url.toLocalFile();
+        }
+    }
+    return raw;
+}
+
+QString resolveVideoProfilesScript(const QUrl &defaultUrl)
+{
+    const QString envOverride = qEnvironmentVariable("ASCII_WALLPAPER_PROFILES_SCRIPT");
+    if (!envOverride.isEmpty() && QFileInfo::exists(envOverride)) {
+        return envOverride;
+    }
+
+    const QString appRelative = QCoreApplication::applicationDirPath() + QStringLiteral("/../scripts/video_profiles.py");
+    if (QFileInfo::exists(appRelative)) {
+        return QFileInfo(appRelative).canonicalFilePath();
+    }
+
+    if (defaultUrl.isLocalFile()) {
+        const QString canonVideo = QFileInfo(defaultUrl.toLocalFile()).canonicalFilePath();
+        if (!canonVideo.isEmpty()) {
+            const QString repoScript = QFileInfo(canonVideo).dir().absoluteFilePath(QStringLiteral("../scripts/video_profiles.py"));
+            if (QFileInfo::exists(repoScript)) {
+                return QFileInfo(repoScript).canonicalFilePath();
+            }
+        }
+    }
+
+    return QString();
+}
+
+QVariantMap invokeProfileHelper(const QUrl &defaultUrl, const QStringList &args)
+{
+    const QString script = resolveVideoProfilesScript(defaultUrl);
+    if (script.isEmpty()) {
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QStringLiteral("video_profiles.py helper script not found.")},
+        };
+    }
+
+    QProcess proc;
+    QStringList fullArgs;
+    fullArgs.append(script);
+    const QString storeOverride = qEnvironmentVariable("ASCII_WALLPAPER_PROFILES_STORE");
+    if (!storeOverride.isEmpty()) {
+        fullArgs << QStringLiteral("--store") << storeOverride;
+    }
+    fullArgs.append(args);
+
+    proc.start(QStringLiteral("python3"), fullArgs);
+    if (!proc.waitForFinished(15000)) {
+        proc.kill();
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QStringLiteral("Video analysis timed out.")},
+        };
+    }
+
+    const QByteArray out = proc.readAllStandardOutput().trimmed();
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(out, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QString::fromUtf8(proc.readAllStandardError().trimmed())},
+        };
+    }
+    return doc.object().toVariantMap();
+}
+
+} // namespace
+
+QString AsciiAtlas::videoDisplayName(const QString &pathOrUrl) const
+{
+    const QString local = resolveVideoPathLocal(pathOrUrl, defaultVideoUrl());
+    if (local.isEmpty()) {
+        return QStringLiteral("Default Video");
+    }
+    const QFileInfo fi(local);
+    return fi.fileName().isEmpty() ? local : fi.fileName();
+}
+
+QVariantMap AsciiAtlas::loadVideoProfile(const QString &pathOrUrl) const
+{
+    const QString local = resolveVideoPathLocal(pathOrUrl, defaultVideoUrl());
+    if (local.isEmpty()) {
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QStringLiteral("No video path provided.")},
+        };
+    }
+    return invokeProfileHelper(defaultVideoUrl(), {QStringLiteral("load"), local});
+}
+
+QVariantMap AsciiAtlas::saveVideoManualProfile(const QString &pathOrUrl, const QVariantMap &settings) const
+{
+    const QString local = resolveVideoPathLocal(pathOrUrl, defaultVideoUrl());
+    if (local.isEmpty()) {
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QStringLiteral("No video path provided.")},
+        };
+    }
+    const QString jsonStr = QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact));
+    return invokeProfileHelper(defaultVideoUrl(), {QStringLiteral("save-manual"), local, QStringLiteral("--settings-json"), jsonStr});
+}
+
+QVariantMap AsciiAtlas::resetVideoProfileToAuto(const QString &pathOrUrl) const
+{
+    const QString local = resolveVideoPathLocal(pathOrUrl, defaultVideoUrl());
+    if (local.isEmpty()) {
+        return {
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("error"), QStringLiteral("No video path provided.")},
+        };
+    }
+    return invokeProfileHelper(defaultVideoUrl(), {QStringLiteral("reset"), local});
 }

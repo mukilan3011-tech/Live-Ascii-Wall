@@ -23,12 +23,22 @@ ConfigStore::ConfigStore(QObject *parent)
         }
         emit configFileChanged();
     });
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+        ensureWatch();
+        if (QFileInfo::exists(m_filePath)) {
+            emit configFileChanged();
+        }
+    });
 
     ensureWatch();
 }
 
 void ConfigStore::ensureWatch()
 {
+    const QString parentDir = QFileInfo(m_filePath).absolutePath();
+    if (QFileInfo::exists(parentDir) && !m_watcher.directories().contains(parentDir)) {
+        m_watcher.addPath(parentDir);
+    }
     if (QFileInfo::exists(m_filePath) && !m_watcher.files().contains(m_filePath)) {
         m_watcher.addPath(m_filePath);
     }

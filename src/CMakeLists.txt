@@ -8,7 +8,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Qml DBus ShaderTools)
-find_package(LayerShellQt QUIET)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBAV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 pkg_check_modules(X11_DESKTOP QUIET IMPORTED_TARGET x11 xext)
@@ -160,14 +159,6 @@ target_link_libraries(ascii-wallpaper-host PRIVATE
     PkgConfig::LIBAV
 )
 
-if(LayerShellQt_FOUND)
-    message(STATUS "LayerShellQt found — enabling Wayland layer-shell backend in ascii-wallpaper-host")
-    target_link_libraries(ascii-wallpaper-host PRIVATE LayerShellQt::Interface)
-    target_compile_definitions(ascii-wallpaper-host PRIVATE ASCII_HAVE_LAYERSHELLQT=1)
-else()
-    message(STATUS "LayerShellQt not found — ascii-wallpaper-host will build without layer-shell backend")
-endif()
-
 if(TARGET PkgConfig::X11_DESKTOP)
     message(STATUS "X11/Xext found — enabling X11 desktop backend in ascii-wallpaper-host")
     target_link_libraries(ascii-wallpaper-host PRIVATE PkgConfig::X11_DESKTOP)
@@ -207,8 +198,33 @@ target_link_libraries(ascii-monitor-test PRIVATE
     Qt6::Core
 )
 
+add_executable(ascii-live-switch-test
+    host/live_switch_test.cpp
+    AsciiAtlas.h
+    AsciiAtlas.cpp
+    ConfigStore.h
+    ConfigStore.cpp
+)
+
+target_include_directories(ascii-live-switch-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_compile_definitions(ascii-live-switch-test PRIVATE
+    ASCII_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+)
+
+target_link_libraries(ascii-live-switch-test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
+    PkgConfig::LIBAV
+)
+
 if(BUILD_TESTING)
     add_test(NAME primary_surface_coordinator COMMAND ascii-monitor-test)
+    add_test(NAME live_video_switch COMMAND ascii-live-switch-test)
 endif()
 
 install(TARGETS asciiluffyplugin asciiluffypluginplugin

@@ -87,39 +87,56 @@ class Phase3BAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env_file = self._create_managed_env_script(home)
+            pref_file = home / ".local/state/ascii-wallpaper/autostart.json"
+            state_file = home / ".local/state/ascii-wallpaper/previous-wallpaper.json"
 
             backend = Plasma6Backend(
+                default_state_file=state_file,
                 applets_rc_path=applets_rc,
                 plasma_env_file=env_file,
                 systemd_user_dir=home / ".config/systemd/user",
                 xdg_autostart_dir=home / ".config/autostart",
+                autostart_pref_file=pref_file,
             )
             fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {}}]
-            with mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops):
+
+            # Enable while ASCII is already running: must NOT interrupt playback (start() not called)
+            with (
+                mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops),
+                mock.patch.object(backend, "start") as mock_start,
+            ):
+                ok_enable, msg_enable = backend.autostart_enable()
                 info = backend.autostart_status()
-
+            self.assertTrue(ok_enable, msg_enable)
+            mock_start.assert_not_called()
             self.assertEqual(info["backend"], "plasma6")
-            self.assertEqual(info["mechanism"], "plasma6-native")
-            self.assertFalse(info["independent_autostart"])
-            self.assertTrue(info["persisted"])
-            self.assertTrue(info["enabled"])
+            self.assertEqual(info["mechanism"], "plasma6-login-policy")
+            self.assertTrue(info["independent_autostart"])
+            self.assertTrue(info["autostart_enabled"])
+            self.assertTrue(info["persistence_verified"])
             self.assertTrue(info["live_active"])
-            self.assertEqual(info["persisted_containments"], ["213"])
-            self.assertTrue(info["env_script_present"])
-            self.assertTrue(info["env_script_managed"])
+            self.assertIn("ASCII Wallpaper", info["next_login_wallpaper"])
             self.assertFalse(info["systemd_unit_present"])
-            self.assertFalse(info["xdg_autostart_present"])
-            self.assertIn("persists the active wallpaper", info["explanation"])
-
-            # Verify no systemd units or XDG autostart files were created by status/enable/disable
-            ok_enable, msg_enable = backend.autostart_enable()
-            ok_disable, msg_disable = backend.autostart_disable()
-            self.assertTrue(ok_enable)
-            self.assertFalse(ok_disable)
-            self.assertIn("natively", msg_enable)
-            self.assertIn("ascii-wallpaper stop", msg_disable)
+            self.assertTrue(info["xdg_autostart_present"])
+            self.assertTrue(info["xdg_autostart_managed"])
             self.assertFalse((home / ".config/systemd/user").exists())
-            self.assertFalse((home / ".config/autostart").exists())
+
+            # Disable while ASCII is running: MUST keep ASCII running (restore_previous NOT called!)
+            with (
+                mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops),
+                mock.patch.object(backend, "restore_previous") as mock_restore,
+            ):
+                ok_disable, msg_disable = backend.autostart_disable()
+                info_disabled = backend.autostart_status()
+            self.assertTrue(ok_disable, msg_disable)
+            mock_restore.assert_not_called()
+            self.assertIn("remains running", msg_disable)
+            self.assertTrue(info_disabled["live_active"])
+            self.assertFalse(info_disabled["autostart_enabled"])
+            self.assertTrue(info_disabled["persistence_verified"])
+            self.assertEqual(info_disabled["next_login_wallpaper"], "Previous KDE wallpaper")
+            # appletsrc is untouched while live session continues
+            self.assertIn("org.ascii.luffy", applets_rc.read_text(encoding="utf-8"))
 
     def test_plasma_native_autostart_status_when_not_persisted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,31 +148,41 @@ class Phase3BAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env_file = home / ".config/plasma-workspace/env/ascii-wallpaper.sh"
+            pref_file = home / ".local/state/ascii-wallpaper/autostart.json"
 
             backend = Plasma6Backend(
                 applets_rc_path=applets_rc,
                 plasma_env_file=env_file,
                 systemd_user_dir=home / ".config/systemd/user",
                 xdg_autostart_dir=home / ".config/autostart",
+                autostart_pref_file=pref_file,
             )
-            fake_desktops = [{"id": 1, "screen": 0, "wallpaperPlugin": "org.kde.image", "general": {}}]
-            with mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops):
-                info = backend.autostart_status()
-                ok_enable, msg_enable = backend.autostart_enable()
+            stopped_desktops = [{"id": 1, "screen": 0, "wallpaperPlugin": "org.kde.image", "general": {}}]
+            with mock.patch.object(backend, "_query_live_desktops", return_value=stopped_desktops):
+                info_before = backend.autostart_status()
                 ok_disable, msg_disable = backend.autostart_disable()
+                ok_disable2, msg_disable2 = backend.autostart_disable()
+                info_after = backend.autostart_status()
 
-            self.assertFalse(info["persisted"])
-            self.assertFalse(info["enabled"])
-            self.assertFalse(info["live_active"])
-            self.assertEqual(info["persisted_containments"], [])
-            self.assertFalse(info["env_script_present"])
-            self.assertFalse(info["env_script_managed"])
-            self.assertFalse(info["systemd_unit_present"])
-            self.assertFalse(info["xdg_autostart_present"])
-            self.assertFalse(ok_enable)
-            self.assertTrue(ok_disable)
-            self.assertIn("ascii-wallpaper start", msg_enable)
-            self.assertIn("already inactive", msg_disable)
+            self.assertFalse(info_before["persisted"])
+            self.assertFalse(info_before["live_active"])
+            self.assertTrue(ok_disable, msg_disable)
+            self.assertTrue(ok_disable2, msg_disable2)
+            self.assertFalse(info_after["autostart_enabled"])
+            self.assertTrue(info_after["persistence_verified"])
+            self.assertEqual(info_after["next_login_wallpaper"], "Previous KDE wallpaper")
+
+            # Enabling when stopped activates ASCII now and persists preference
+            with (
+                mock.patch.object(backend, "_query_live_desktops", return_value=stopped_desktops),
+                mock.patch.object(backend, "start") as mock_start,
+            ):
+                ok_enable, msg_enable = backend.autostart_enable()
+                ok_enable2, msg_enable2 = backend.autostart_enable()
+            self.assertTrue(ok_enable, msg_enable)
+            self.assertTrue(ok_enable2, msg_enable2)
+            self.assertEqual(mock_start.call_count, 2)
+            self.assertTrue(backend.autostart_status()["autostart_enabled"])
 
     def test_live_active_without_persistence_reports_separated_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,12 +194,14 @@ class Phase3BAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env_file = self._create_managed_env_script(home)
+            pref_file = home / ".local/state/ascii-wallpaper/autostart.json"
 
             backend = Plasma6Backend(
                 applets_rc_path=applets_rc,
                 plasma_env_file=env_file,
                 systemd_user_dir=home / ".config/systemd/user",
                 xdg_autostart_dir=home / ".config/autostart",
+                autostart_pref_file=pref_file,
             )
             fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {}}]
             with mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops):
@@ -180,18 +209,11 @@ class Phase3BAutostartTests(unittest.TestCase):
 
             self.assertTrue(info["live_active"])
             self.assertFalse(info["persisted"])
-            self.assertFalse(info["enabled"])
+            self.assertFalse(info["autostart_enabled"])
+            self.assertFalse(info["persistence_verified"])
             self.assertEqual(info["persisted_containments"], [])
-            self.assertEqual(info["mechanism"], "plasma6-native")
-            self.assertFalse(info["independent_autostart"])
-
-            with mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops):
-                ok_enable, msg_enable = backend.autostart_enable()
-                ok_disable, msg_disable = backend.autostart_disable()
-            self.assertFalse(ok_enable)
-            self.assertFalse(ok_disable)
-            self.assertIn("not yet confirmed", msg_enable)
-            self.assertIn("still active in the live Plasma session", msg_disable)
+            self.assertEqual(info["mechanism"], "plasma6-login-policy")
+            self.assertTrue(info["independent_autostart"])
 
     def test_live_query_failure_does_not_claim_inactive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -209,6 +231,7 @@ class Phase3BAutostartTests(unittest.TestCase):
                 plasma_env_file=env_file,
                 systemd_user_dir=home / ".config/systemd/user",
                 xdg_autostart_dir=home / ".config/autostart",
+                autostart_pref_file=home / ".local/state/ascii-wallpaper/autostart.json",
             )
             with mock.patch.object(
                 backend, "_query_live_desktops", side_effect=BackendCommandError("D-Bus unavailable")
@@ -231,11 +254,19 @@ class Phase3BAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env_file = self._create_managed_env_script(home)
+            state_file = home / ".local/state/ascii-wallpaper/previous-wallpaper.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps({"version": 1, "desktops": [{"id": 213, "screen": 0, "wallpaperPlugin": "org.kde.image", "groups": {}}]}),
+                encoding="utf-8",
+            )
             backend = Plasma6Backend(
+                default_state_file=state_file,
                 applets_rc_path=applets_rc,
                 plasma_env_file=env_file,
                 systemd_user_dir=home / ".config/systemd/user",
                 xdg_autostart_dir=home / ".config/autostart",
+                autostart_pref_file=home / ".local/state/ascii-wallpaper/autostart.json",
             )
 
             with (
@@ -254,20 +285,110 @@ class Phase3BAutostartTests(unittest.TestCase):
                     rc = wallpaper_ctl.main(["autostart", "status", "--json"])
                 self.assertEqual(rc, 0)
                 parsed = json.loads(buf.getvalue())
-                self.assertEqual(parsed["mechanism"], "plasma6-native")
+                self.assertEqual(parsed["mechanism"], "plasma6-login-policy")
                 self.assertTrue(parsed["persisted"])
 
                 buf2 = io.StringIO()
                 with redirect_stdout(buf2):
                     rc_enable = wallpaper_ctl.main(["autostart", "enable"])
                 self.assertEqual(rc_enable, 0)
-                self.assertIn("Plasma 6", buf2.getvalue())
+                self.assertIn("Autostart enabled and verified", buf2.getvalue())
 
                 buf3 = io.StringIO()
                 with redirect_stdout(buf3):
                     rc_disable = wallpaper_ctl.main(["autostart", "disable"])
-                self.assertEqual(rc_disable, 2)
-                self.assertIn("ascii-wallpaper stop", buf3.getvalue())
+                self.assertEqual(rc_disable, 0)
+                self.assertIn("remains running", buf3.getvalue())
+
+                buf4 = io.StringIO()
+                with redirect_stdout(buf4):
+                    rc_status = wallpaper_ctl.main(["autostart", "status"])
+                self.assertEqual(rc_status, 0)
+                status_text = buf4.getvalue()
+                self.assertIn("Live wallpaper       : Running", status_text)
+                self.assertIn("Autostart preference : Disabled", status_text)
+                self.assertIn("Next login wallpaper : Previous KDE wallpaper", status_text)
+                self.assertIn("Persistence verified : Yes", status_text)
+
+    def test_apply_login_policy_restores_or_activates_based_on_preference(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_pw_login_test", SCRIPTS_DIR / "plasma-wallpaper.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            pref_file = home / "autostart.json"
+            state_file = home / "previous-wallpaper.json"
+            state_file.write_text(
+                json.dumps({"version": 1, "desktops": [{"id": 1, "screen": 0, "wallpaperPlugin": "org.kde.image", "groups": {}}]}),
+                encoding="utf-8",
+            )
+
+            # 1. enabled=False -> restores previous wallpaper even if Plasma flushed org.ascii.luffy on logout
+            pref_file.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
+            args = mod.build_parser().parse_args(
+                ["apply-login-policy", "--pref-file", str(pref_file), "--state-file", str(state_file), "--timeout", "1"]
+            )
+            with (
+                mock.patch.object(mod, "wait_for_plasma_dbus", return_value=True),
+                mock.patch.object(mod, "cmd_restore", return_value=0) as mock_restore,
+                mock.patch.object(mod, "cmd_activate", return_value=0) as mock_activate,
+            ):
+                self.assertEqual(mod.cmd_apply_login_policy(args), 0)
+            mock_restore.assert_called_once()
+            mock_activate.assert_not_called()
+
+            # 2. enabled=True -> activates ASCII Wallpaper at login
+            pref_file.write_text(json.dumps({"version": 1, "enabled": True}), encoding="utf-8")
+            with (
+                mock.patch.object(mod, "wait_for_plasma_dbus", return_value=True),
+                mock.patch.object(mod, "cmd_restore", return_value=0) as mock_restore,
+                mock.patch.object(mod, "cmd_activate", return_value=0) as mock_activate,
+            ):
+                self.assertEqual(mod.cmd_apply_login_policy(args), 0)
+            mock_activate.assert_called_once()
+            mock_restore.assert_not_called()
+
+    def test_autostart_disable_fails_explicitly_on_symlinked_pref_or_unmanaged_desktop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            outside = root / "outside.json"
+            outside.write_text('{"enabled": true}\n', encoding="utf-8")
+            pref_file = home / ".local/state/ascii-wallpaper/autostart.json"
+            pref_file.parent.mkdir(parents=True, exist_ok=True)
+            pref_file.symlink_to(outside)
+
+            backend = Plasma6Backend(
+                autostart_pref_file=pref_file,
+                xdg_autostart_dir=home / ".config/autostart",
+                systemd_user_dir=home / ".config/systemd/user",
+            )
+            ok, msg = backend.autostart_disable()
+            self.assertFalse(ok)
+            self.assertIn("symlinked", msg.lower())
+            self.assertEqual(outside.read_text(encoding="utf-8"), '{"enabled": true}\n')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            xdg_dir = home / ".config/autostart"
+            xdg_dir.mkdir(parents=True, exist_ok=True)
+            unmanaged = xdg_dir / "ascii-wallpaper.desktop"
+            unmanaged.write_text("[Desktop Entry]\nName=User Custom\n", encoding="utf-8")
+            pref_file = home / ".local/state/ascii-wallpaper/autostart.json"
+
+            backend = Plasma6Backend(
+                autostart_pref_file=pref_file,
+                xdg_autostart_dir=xdg_dir,
+                systemd_user_dir=home / ".config/systemd/user",
+            )
+            ok, msg = backend.autostart_disable()
+            self.assertFalse(ok)
+            self.assertIn("unmanaged", msg.lower())
+            self.assertEqual(unmanaged.read_text(encoding="utf-8"), "[Desktop Entry]\nName=User Custom\n")
 
     def test_stop_preserves_config_and_backup_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1154,61 +1275,11 @@ elif len(args) >= 2 and args[:2] == ["--user", "unset-environment"]:
             custom_xfce = home / ".config/autostart/ascii-wallpaper-xfce.desktop"
             custom_xfce.write_text("[Desktop Entry]\nName=Custom User Entry\n", encoding="utf-8")
 
-            hypr_conf = home / ".config/hypr/hyprland.conf"
-            hypr_conf.parent.mkdir(parents=True, exist_ok=True)
-            hypr_conf.write_text(
-                "exec-once = waybar\n\n# BEGIN ASCII-WALLPAPER AUTOSTART (managed)\nsource = ~/.config/hypr/ascii-wallpaper.conf\n# END ASCII-WALLPAPER AUTOSTART\n",
-                encoding="utf-8",
-            )
-            hypr_inc = home / ".config/hypr/ascii-wallpaper.conf"
-            hypr_inc.write_text(
-                "# Managed by ASCII-Wallpaper (Hyprland autostart)\n"
-                "# Managed via 'ascii-wallpaper autostart enable|disable'.\n"
-                f"exec-once = {home}/.local/bin/ascii-wallpaper --backend hyprland start\n"
-                "exec-once = waybar\n",
-                encoding="utf-8",
-            )
-
             proc = self._run_uninstall(home, stub_bin)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertFalse(cosmic_desktop.exists())
             self.assertTrue(custom_xfce.exists())
             self.assertTrue(paths["xdg_entry"].exists())
-            self.assertTrue(hypr_inc.exists())
-            self.assertEqual(hypr_inc.read_text(encoding="utf-8"), "exec-once = waybar\n")
-            self.assertEqual(hypr_conf.read_text(encoding="utf-8"), "exec-once = waybar\n")
-
-    def test_uninstall_preserves_hypr_files_when_managed_markers_are_malformed(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            stub_bin = root / "bin"
-            self._setup_fake_home(home, stub_bin)
-
-            hypr_dir = home / ".config/hypr"
-            hypr_dir.mkdir(parents=True, exist_ok=True)
-            hypr_conf = hypr_dir / "hyprland.conf"
-            original_conf = (
-                "# User config before marker\n"
-                "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)\n"
-                "source = ~/.config/hypr/ascii-wallpaper.conf\n"
-                "exec-once = keep-this-user-command\n"
-            )
-            hypr_conf.write_text(original_conf, encoding="utf-8")
-
-            hypr_inc = hypr_dir / "ascii-wallpaper.conf"
-            original_include = (
-                "# Managed by ASCII-Wallpaper (Hyprland autostart)\n"
-                f"exec-once = {home}/.local/bin/ascii-wallpaper --backend hyprland start\n"
-                "exec-once = waybar\n"
-            )
-            hypr_inc.write_text(original_include, encoding="utf-8")
-
-            proc = self._run_uninstall(home, stub_bin)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(hypr_conf.read_text(encoding="utf-8"), original_conf)
-            self.assertEqual(hypr_inc.read_text(encoding="utf-8"), original_include)
-            self.assertIn("preserving the Hyprland config and include file", proc.stderr)
 
     def test_uninstall_preserves_files_and_env_on_malformed_or_unowned_manifest(self) -> None:
         qml_dir_str = "__HOME__/.local/lib/qt6/qml"
@@ -1483,7 +1554,10 @@ sys.exit(0)
 
         env = os.environ.copy()
         env["HOME"] = str(home)
+        env["XDG_CURRENT_DESKTOP"] = "KDE"
         env["KDE_SESSION_VERSION"] = "6"
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        env.pop("XDG_SESSION_DESKTOP", None)
         env.pop("QML_IMPORT_PATH", None)
         env.pop("QML2_IMPORT_PATH", None)
         env["DBUS_SESSION_BUS_ADDRESS"] = ""

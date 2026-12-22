@@ -74,7 +74,8 @@ def select_backend(
         f"(XDG_CURRENT_DESKTOP='{env_info.raw_xdg_current_desktop}', "
         f"XDG_SESSION_TYPE='{env_info.session_type}', "
         f"distro='{distro.pretty_name}'). "
-        f"This release supports KDE Plasma 6 on Arch Linux only (supported backends: {', '.join(IMPLEMENTED_BACKENDS)})."
+        f"This release supports Arch Linux with KDE Plasma 6 "
+        f"(supported backends: {', '.join(IMPLEMENTED_BACKENDS)})."
     )
 
 
@@ -169,9 +170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 details = st.get("details") or {}
                 print(f"Backend        : {st['backend']}")
                 print(f"State          : {details.get('state', 'unknown')} (active={st['active']}, paused={st['paused']})")
-                if "layer_shell_supported" in details:
-                    print(f"LayerShellQt   : {details['layer_shell_supported']}")
-                elif "host_backend" in details:
+                if "host_backend" in details:
                     print(
                         f"Host surface   : {details['host_backend']} "
                         f"(supported={details.get('host_capability_supported')})"
@@ -197,11 +196,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command in ("start", "activate"):
-            video_path = args.video_path
-            if video_path is None and DEFAULT_VIDEO_PATH.is_file():
-                video_path = str(DEFAULT_VIDEO_PATH)
             backend.start(
-                video_path=video_path,
+                video_path=args.video_path,
                 restart=bool(args.restart),
                 extra_args=unknown,
                 state_file=state_file,
@@ -213,11 +209,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "restart":
-            video_path = args.video_path
-            if video_path is None and DEFAULT_VIDEO_PATH.is_file():
-                video_path = str(DEFAULT_VIDEO_PATH)
             backend.restart(
-                video_path=video_path,
+                video_path=args.video_path,
                 extra_args=unknown,
                 state_file=state_file,
             )
@@ -241,25 +234,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"Backend        : {st['backend']}")
                     print(f"Mechanism      : {st['mechanism']} (independent={st['independent_autostart']})")
                     if st["backend"] == "plasma6":
-                        print(f"Persistence    : {'enabled' if st['persisted'] else 'disabled'} (live_active={live_str})")
+                        live_label = (
+                            "Unknown"
+                            if st.get("live_active") is None
+                            else ("Running" if st["live_active"] else "Stopped")
+                        )
+                        print(f"Live wallpaper       : {live_label}")
+                        print(f"Autostart preference : {'Enabled' if st['autostart_enabled'] else 'Disabled'}")
+                        print(f"Next login wallpaper : {st['next_login_wallpaper']}")
+                        print(f"Persistence verified : {'Yes' if st['persistence_verified'] else 'No'}")
+                        if st.get("persisted_containments"):
+                            print(f"Containments         : {', '.join(st['persisted_containments'])}")
                         if st.get("live_query_note"):
-                            print(f"Live query     : {st['live_query_note']}")
+                            print(f"Live query           : {st['live_query_note']}")
                         print(
-                            f"Plasma env     : {'present' if st['env_script_present'] else 'missing'} "
+                            f"Plasma env           : {'present' if st['env_script_present'] else 'missing'} "
                             f"(managed={st['env_script_managed']})"
                         )
                     else:
                         print(f"Autostart      : {'enabled' if st['enabled'] else 'disabled'}")
-                        if "hypr_conf_path" in st:
-                            print(
-                                f"Hypr config    : sourced={st['hypr_conf_sourced']} "
-                                f"({st['hypr_conf_path']})"
-                            )
-                            print(
-                                f"Include file   : {'present' if st['include_file_present'] else 'missing'} "
-                                f"(managed={st['include_file_managed']}, {st['include_file_path']})"
-                            )
-                        elif "desktop_file_path" in st:
+                        if "desktop_file_path" in st:
                             print(
                                 f"Desktop entry  : {'present' if st['desktop_file_present'] else 'missing'} "
                                 f"(managed={st.get('desktop_file_managed', False)}, {st['desktop_file_path']})"

@@ -51,6 +51,11 @@ public:
 
     Q_INVOKABLE void rebuild();
     Q_INVOKABLE QVariantMap validateVideo(const QString &pathOrUrl) const;
+    Q_INVOKABLE QUrl localFileUrl(const QString &path) const;
+    Q_INVOKABLE QVariantMap loadVideoProfile(const QString &pathOrUrl) const;
+    Q_INVOKABLE QVariantMap saveVideoManualProfile(const QString &pathOrUrl, const QVariantMap &settings) const;
+    Q_INVOKABLE QVariantMap resetVideoProfileToAuto(const QString &pathOrUrl) const;
+    Q_INVOKABLE QString videoDisplayName(const QString &pathOrUrl) const;
 
     static QString rampForPreset(const QString &preset, const QString &customChars = QString());
     static QString resolveMonospaceFont(const QString &preferred);

@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -29,34 +30,45 @@ Item {
     property real volume: 0.7
     property bool muted: true
 
-    // Set true when hosted in standalone window to push config updates live without Apply dialog
     property bool liveApply: false
 
     signal settingsEdited()
 
-    implicitWidth: 680
-    implicitHeight: mainColumn.implicitHeight + 24
+    implicitWidth: 660
+    implicitHeight: mainColumn.implicitHeight + 36
 
-    // Internal preview & validation state
+    // Preview & profile state
     property bool previewReady: false
-    property bool userSeeking: false
     property string validationError: ""
+    property string profileMessage: ""
     property string videoMetaLabel: ""
     property url previewUrl: atlas.defaultVideoUrl
     property int previewVideoW: 1920
     property int previewVideoH: 1080
 
-    readonly property color bgSurface: "#E60B0E16"
-    readonly property color cardFill: "#BA131826"
-    readonly property color cardBorder: "#24FFFFFF"
-    readonly property color controlFill: "#20FFFFFF"
-    readonly property color controlHover: "#33FFFFFF"
+    property string profileMode: "auto"       // "auto" | "custom"
+    property bool profileDirty: false
+    property string activeVideoHash: ""
+    property var autoProfileCache: ({})
+    property bool applyingProfile: false
+    property int profileRequestSeq: 0
+
+    // Minimal dark palette
+    readonly property color bgSurface: "#EC090B10"
+    readonly property color hairline: "#14FFFFFF"
+    readonly property color controlFill: "#14FFFFFF"
+    readonly property color controlHover: "#24FFFFFF"
     readonly property color accent: "#38BDF8"
-    readonly property color accentSoft: "#2938BDF8"
+    readonly property color accentSoft: "#2238BDF8"
+    readonly property color customColor: "#34D399"
+    readonly property color customSoft: "#2034D399"
+    readonly property color warnColor: "#FBBF24"
+    readonly property color warnSoft: "#20FBBF24"
     readonly property color textPrimary: "#F1F5F9"
-    readonly property color textSecondary: "#94A3B8"
-    readonly property color dangerBg: "#33EF4444"
-    readonly property color dangerBorder: "#88EF4444"
+    readonly property color textSecondary: "#8B98AB"
+    readonly property color textMuted: "#5E6B7E"
+    readonly property color dangerBg: "#28EF4444"
+    readonly property color dangerBorder: "#66EF4444"
 
     function formatTime(ms) {
         if (!ms || ms <= 0 || isNaN(ms)) return "00:00"
@@ -66,14 +78,50 @@ Item {
         return (mins < 10 ? "0" : "") + mins + ":" + (secs < 10 ? "0" : "") + secs
     }
 
+    function currentVisualSettings() {
+        return {
+            CharSize: panel.charSize,
+            Density: Number(panel.density.toFixed(3)),
+            Contrast: Number(panel.contrast.toFixed(3)),
+            Brightness: Number(panel.brightness.toFixed(3)),
+            Gamma: Number(panel.gamma.toFixed(3)),
+            EdgeBoost: Number(panel.edgeBoost.toFixed(3)),
+            Scanlines: panel.scanlines,
+            ScanlineIntensity: Number(panel.scanlineIntensity.toFixed(3)),
+            RenderQuality: panel.renderQuality
+        }
+    }
+
+    function applyVisualProfileMap(prof) {
+        if (!prof) return
+        panel.applyingProfile = true
+        if (prof.CharSize !== undefined) panel.charSize = Number(prof.CharSize)
+        if (prof.Density !== undefined) panel.density = Number(prof.Density)
+        if (prof.Contrast !== undefined) panel.contrast = Number(prof.Contrast)
+        if (prof.Brightness !== undefined) panel.brightness = Number(prof.Brightness)
+        if (prof.Gamma !== undefined) panel.gamma = Number(prof.Gamma)
+        if (prof.EdgeBoost !== undefined) panel.edgeBoost = Number(prof.EdgeBoost)
+        if (prof.Scanlines !== undefined) panel.scanlines = Boolean(prof.Scanlines)
+        if (prof.ScanlineIntensity !== undefined) panel.scanlineIntensity = Number(prof.ScanlineIntensity)
+        if (prof.RenderQuality !== undefined) panel.renderQuality = Number(prof.RenderQuality)
+        panel.applyingProfile = false
+    }
+
+    function markUserEdit() {
+        if (panel.applyingProfile) return
+        panel.profileDirty = true
+        panel.profileMessage = ""
+        panel.settingsEdited()
+    }
+
     function refreshVideoValidation(pathStr) {
         const target = (pathStr && pathStr.trim().length > 0)
             ? pathStr.trim()
             : atlas.defaultVideoUrl.toString()
         if (target.length === 0) {
-            validationError = "No default video found. Browse to select an MP4 file."
+            validationError = "No default video found. Browse to select an MP4."
             videoMetaLabel = "No video loaded"
-            return
+            return false
         }
         const info = atlas.validateVideo(target)
         if (info.valid) {
@@ -81,38 +129,119 @@ Item {
             previewUrl = info.url
             previewVideoW = info.width
             previewVideoH = info.height
-            const fpsStr = info.fps > 0 ? Math.round(info.fps) + " fps" : ""
-            const durStr = info.durationMs > 0 ? formatTime(info.durationMs) : ""
-            const parts = [info.width + "x" + info.height, info.codec.toUpperCase()]
-            if (fpsStr) parts.push(fpsStr)
-            if (durStr) parts.push(durStr)
-            videoMetaLabel = parts.join(" • ")
+            const parts = [info.width + "×" + info.height, info.codec.toUpperCase()]
+            if (info.fps > 0) parts.push(Math.round(info.fps) + " fps")
+            if (info.durationMs > 0) parts.push(formatTime(info.durationMs))
+            videoMetaLabel = parts.join("  ·  ")
+            return true
+        }
+        validationError = info.error || "Unsupported or invalid video file."
+        return false
+    }
+
+    function loadProfileForVideo(pathStr, applyValues) {
+        const seq = ++panel.profileRequestSeq
+        const target = (pathStr && pathStr.trim().length > 0)
+            ? pathStr.trim()
+            : atlas.defaultVideoUrl.toString()
+        if (target.length === 0) return
+
+        const res = atlas.loadVideoProfile(target)
+        if (seq !== panel.profileRequestSeq) return
+
+        if (res && res.valid) {
+            panel.activeVideoHash = res.hash || ""
+            panel.autoProfileCache = res.autoProfile || ({})
+            panel.profileMode = (res.mode === "custom") ? "custom" : "auto"
+            panel.profileDirty = false
+            panel.profileMessage = res.error ? ("Fallback defaults: " + res.error) : ""
+            if (applyValues && res.activeProfile) {
+                panel.applyVisualProfileMap(res.activeProfile)
+            }
         } else {
-            validationError = info.error || "Unsupported or invalid video file."
+            panel.profileMode = "auto"
+            panel.profileDirty = false
+            panel.profileMessage = (res && res.error) ? res.error : "Using safe defaults."
         }
     }
 
-    onVideoPathChanged: refreshVideoValidation(videoPath)
+    function handleBrowseAccepted(fileUrlStr) {
+        const check = atlas.validateVideo(fileUrlStr)
+        if (!check.valid) {
+            panel.validationError = check.error || "Unsupported video file."
+            return
+        }
+        panel.validationError = ""
+        panel.videoPath = check.path
+        panel.loadProfileForVideo(check.path, true)
+        panel.settingsEdited()
+    }
+
+    function handleApplyAuto() {
+        if (!panel.autoProfileCache || Object.keys(panel.autoProfileCache).length === 0) {
+            panel.loadProfileForVideo(panel.videoPath, true)
+        } else {
+            panel.applyVisualProfileMap(panel.autoProfileCache)
+            panel.profileDirty = (panel.profileMode === "custom")
+        }
+        panel.profileMessage = "Auto profile applied."
+        panel.settingsEdited()
+    }
+
+    function handleSaveManual() {
+        const target = (panel.videoPath && panel.videoPath.trim().length > 0)
+            ? panel.videoPath.trim()
+            : atlas.defaultVideoUrl.toString()
+        const res = atlas.saveVideoManualProfile(target, panel.currentVisualSettings())
+        if (res && res.valid) {
+            panel.activeVideoHash = res.hash || panel.activeVideoHash
+            panel.autoProfileCache = res.autoProfile || panel.autoProfileCache
+            panel.profileMode = "custom"
+            panel.profileDirty = false
+            panel.profileMessage = "Saved for this video."
+            panel.settingsEdited()
+        } else {
+            panel.profileMessage = (res && res.error) ? res.error : "Could not save profile."
+        }
+    }
+
+    function handleResetProfile() {
+        const target = (panel.videoPath && panel.videoPath.trim().length > 0)
+            ? panel.videoPath.trim()
+            : atlas.defaultVideoUrl.toString()
+        const res = atlas.resetVideoProfileToAuto(target)
+        if (res && res.valid) {
+            panel.activeVideoHash = res.hash || panel.activeVideoHash
+            panel.autoProfileCache = res.autoProfile || ({})
+            panel.profileMode = "auto"
+            panel.profileDirty = false
+            panel.applyVisualProfileMap(res.autoProfile)
+            panel.profileMessage = "Reset to automatic profile."
+            panel.settingsEdited()
+        } else {
+            panel.profileMessage = (res && res.error) ? res.error : "Could not reset profile."
+        }
+    }
+
+    onVideoPathChanged: {
+        refreshVideoValidation(videoPath)
+        if (panel.previewReady && !panel.applyingProfile) {
+            loadProfileForVideo(videoPath, true)
+        }
+    }
 
     Component.onCompleted: {
-        // Delay preview startup past Plasma temp-probe instantiation
         Qt.callLater(function() {
-            if (panel && panel.visible) {
-                previewReady = true
-                refreshVideoValidation(videoPath)
-                if (!paused && previewUrl.toString().length > 0) {
-                    previewPlayer.play()
-                }
-            }
+            if (!panel) return
+            previewReady = true
+            refreshVideoValidation(videoPath)
+            // Load profile metadata without overwriting already-applied Plasma/config values
+            loadProfileForVideo(videoPath, false)
         })
     }
 
     onVisibleChanged: {
-        if (visible && previewReady && !paused && previewUrl.toString().length > 0) {
-            previewPlayer.play()
-        } else if (!visible) {
-            previewPlayer.pause()
-        }
+        // AsciiSurface pauses/resumes automatically via bound `paused` property
     }
 
     AsciiAtlas {
@@ -125,169 +254,134 @@ Item {
     FileDialog {
         id: fileDialog
         title: "Select MP4 / Video File"
+        currentFolder: {
+            const p = (panel.videoPath || "").trim()
+            if (p.length > 0) {
+                const slash = p.lastIndexOf("/")
+                if (slash >= 0) {
+                    return atlas.localFileUrl(slash === 0 ? "/" : p.slice(0, slash))
+                }
+            }
+            return StandardPaths.writableLocation(StandardPaths.HomeLocation)
+        }
         nameFilters: [
-            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi)",
             "MP4 files (*.mp4)",
+            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi)",
             "All files (*)"
         ]
-        onAccepted: {
-            const chosen = selectedFile.toString()
-            const check = atlas.validateVideo(chosen)
-            if (check.valid) {
-                panel.validationError = ""
-                panel.videoPath = check.path
-                panel.settingsEdited()
-            } else {
-                panel.validationError = check.error || "Unsupported video file."
-            }
-        }
+        onAccepted: panel.handleBrowseAccepted(selectedFile.toString())
     }
 
-    component GlassCard: Rectangle {
-        default property alias content: innerCol.data
-        Layout.fillWidth: true
-        implicitHeight: innerCol.implicitHeight + 28
-        radius: 14
-        color: "#BA131826"
-        border.width: 1
-        border.color: "#24FFFFFF"
-
-        ColumnLayout {
-            id: innerCol
-            anchors {
-                left: parent.left
-                right: parent.right
-                top: parent.top
-                margins: 14
-            }
-            spacing: 10
-        }
-    }
-
-    component PillButton: Rectangle {
-        id: btnRoot
+    component MiniButton: Rectangle {
+        id: btn
         property string label: ""
-        property string iconGlyph: ""
         property bool active: false
         property bool primary: false
+        property bool subtle: false
         signal clicked()
 
-        readonly property color cFill: "#20FFFFFF"
-        readonly property color cHover: "#33FFFFFF"
-        readonly property color cAccent: "#38BDF8"
-        readonly property color cAccentSoft: "#2938BDF8"
-        readonly property color cText: "#F1F5F9"
+        implicitWidth: lbl.implicitWidth + 20
+        implicitHeight: 28
+        radius: 7
+        color: area.pressed
+            ? (primary ? "#5538BDF8" : "#2DFFFFFF")
+            : (area.containsMouse
+                ? (primary || active ? "#3538BDF8" : panel.controlHover)
+                : (primary || active ? panel.accentSoft : (subtle ? "transparent" : panel.controlFill)))
+        border.width: subtle && !area.containsMouse ? 0 : 1
+        border.color: (primary || active) ? "#5538BDF8" : panel.hairline
 
-        implicitWidth: btnRow.implicitWidth + 22
-        implicitHeight: 34
-        radius: 10
-        color: btnArea.pressed
-            ? (primary ? "#6638BDF8" : "#3DFFFFFF")
-            : (btnArea.containsMouse
-                ? (primary || active ? "#4438BDF8" : cHover)
-                : (primary || active ? cAccentSoft : cFill))
-        border.width: 1
-        border.color: (primary || active) ? "#8838BDF8" : "#26FFFFFF"
+        Behavior on color { ColorAnimation { duration: 120 } }
 
-        Behavior on color { ColorAnimation { duration: 140 } }
-        Behavior on border.color { ColorAnimation { duration: 140 } }
-
-        RowLayout {
-            id: btnRow
+        QQC2.Label {
+            id: lbl
             anchors.centerIn: parent
-            spacing: 6
-            QQC2.Label {
-                visible: btnRoot.iconGlyph.length > 0
-                text: btnRoot.iconGlyph
-                color: (btnRoot.primary || btnRoot.active) ? btnRoot.cAccent : btnRoot.cText
-                font.pixelSize: 13
-            }
-            QQC2.Label {
-                visible: btnRoot.label.length > 0
-                text: btnRoot.label
-                color: btnRoot.cText
-                font.pixelSize: 12
-                font.weight: Font.Medium
-            }
+            text: btn.label
+            color: (btn.primary || btn.active) ? panel.accent : panel.textPrimary
+            font.pixelSize: 11
+            font.weight: Font.Medium
         }
 
         MouseArea {
-            id: btnArea
+            id: area
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: btnRoot.clicked()
+            onClicked: btn.clicked()
         }
     }
 
-    component GlassSliderRow: RowLayout {
-        id: sRow
+    component Hairline: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 1
+        color: panel.hairline
+    }
+
+    component MinimalSlider: RowLayout {
+        id: row
         property string label: ""
         property real value: 0
         property real from: 0
         property real to: 1
-        property real stepSize: 0.05
-        property string displayValue: ""
-        signal movedValue(real val)
-
-        readonly property color cAccent: "#38BDF8"
-        readonly property color cTextPrimary: "#F1F5F9"
-        readonly property color cTextSecondary: "#94A3B8"
+        property real stepSize: 0.01
+        property string valueText: ""
+        signal movedValue(real v)
 
         Layout.fillWidth: true
-        spacing: 10
+        spacing: 12
 
         QQC2.Label {
-            text: sRow.label
-            color: sRow.cTextSecondary
+            text: row.label
+            color: panel.textSecondary
             font.pixelSize: 12
-            Layout.preferredWidth: 128
+            Layout.preferredWidth: 112
         }
 
         QQC2.Slider {
-            id: sliderCtrl
+            id: sl
             Layout.fillWidth: true
-            from: sRow.from
-            to: sRow.to
-            stepSize: sRow.stepSize
-            value: sRow.value
-            onMoved: sRow.movedValue(value)
+            from: row.from
+            to: row.to
+            stepSize: row.stepSize
+            value: row.value
+            onMoved: row.movedValue(value)
 
             background: Rectangle {
-                x: sliderCtrl.leftPadding
-                y: sliderCtrl.topPadding + sliderCtrl.availableHeight / 2 - height / 2
-                width: sliderCtrl.availableWidth
-                height: 4
-                radius: 2
-                color: "#28FFFFFF"
+                x: sl.leftPadding
+                y: sl.topPadding + sl.availableHeight / 2 - height / 2
+                width: sl.availableWidth
+                height: 3
+                radius: 1.5
+                color: "#22FFFFFF"
 
                 Rectangle {
-                    width: sliderCtrl.visualPosition * parent.width
+                    width: sl.visualPosition * parent.width
                     height: parent.height
-                    radius: 2
-                    color: sRow.cAccent
+                    radius: 1.5
+                    color: panel.accent
                 }
             }
+
             handle: Rectangle {
-                x: sliderCtrl.leftPadding + sliderCtrl.visualPosition * (sliderCtrl.availableWidth - width)
-                y: sliderCtrl.topPadding + sliderCtrl.availableHeight / 2 - height / 2
-                width: 14
-                height: 14
-                radius: 7
-                color: sliderCtrl.pressed ? sRow.cAccent : "#F8FAFC"
-                border.color: sRow.cAccent
-                border.width: 2
-                Behavior on color { ColorAnimation { duration: 120 } }
+                x: sl.leftPadding + sl.visualPosition * (sl.availableWidth - width)
+                y: sl.topPadding + sl.availableHeight / 2 - height / 2
+                width: sl.hovered || sl.pressed ? 13 : 11
+                height: width
+                radius: width / 2
+                color: sl.pressed ? panel.accent : "#F8FAFC"
+                border.width: 1.5
+                border.color: panel.accent
+                Behavior on width { NumberAnimation { duration: 90 } }
             }
         }
 
         QQC2.Label {
-            text: sRow.displayValue
-            color: sRow.cTextPrimary
-            font.pixelSize: 12
+            text: row.valueText
+            color: panel.textPrimary
+            font.pixelSize: 11
             font.family: "monospace"
             horizontalAlignment: Text.AlignRight
-            Layout.preferredWidth: 56
+            Layout.preferredWidth: 48
         }
     }
 
@@ -296,7 +390,7 @@ Item {
         radius: 16
         color: panel.bgSurface
         border.width: 1
-        border.color: "#1FFFFFFF"
+        border.color: panel.hairline
     }
 
     ColumnLayout {
@@ -305,625 +399,422 @@ Item {
             left: parent.left
             right: parent.right
             top: parent.top
-            margins: 12
+            margins: 20
         }
-        spacing: 12
+        spacing: 16
 
-        // 1. Live GPU ASCII Preview & Playback Transport
-        GlassCard {
-            RowLayout {
+        // Header
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            QQC2.Label {
+                text: "ASCII Wallpaper"
+                color: panel.textPrimary
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
                 Layout.fillWidth: true
-                QQC2.Label {
-                    text: "Live Full-Color ASCII Preview"
-                    color: panel.textPrimary
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                }
-                Item { Layout.fillWidth: true }
-                Rectangle {
-                    visible: panel.videoMetaLabel.length > 0
-                    radius: 8
-                    color: "#1FFFFFFF"
-                    implicitWidth: metaLbl.implicitWidth + 16
-                    implicitHeight: 24
+            }
+
+            // Profile badge
+            Rectangle {
+                implicitWidth: badgeRow.implicitWidth + 16
+                implicitHeight: 22
+                radius: 11
+                color: panel.profileDirty
+                    ? panel.warnSoft
+                    : (panel.profileMode === "custom" ? panel.customSoft : panel.accentSoft)
+
+                RowLayout {
+                    id: badgeRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Rectangle {
+                        width: 6
+                        height: 6
+                        radius: 3
+                        color: panel.profileDirty
+                            ? panel.warnColor
+                            : (panel.profileMode === "custom" ? panel.customColor : panel.accent)
+                    }
                     QQC2.Label {
-                        id: metaLbl
-                        anchors.centerIn: parent
-                        text: panel.videoMetaLabel
-                        color: panel.textSecondary
+                        text: panel.profileDirty
+                            ? "Modified"
+                            : (panel.profileMode === "custom" ? "Custom" : "Auto")
+                        color: panel.profileDirty
+                            ? panel.warnColor
+                            : (panel.profileMode === "custom" ? panel.customColor : panel.accent)
                         font.pixelSize: 11
+                        font.weight: Font.Medium
                     }
                 }
             }
+        }
 
-            // Preview surface
+        // Wallpaper section (thumbnail + filename + profile actions)
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 14
+
             Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 230
-                radius: 12
+                Layout.preferredWidth: 164
+                Layout.preferredHeight: 92
+                radius: 10
                 color: "#000000"
                 border.width: 1
-                border.color: "#22FFFFFF"
+                border.color: panel.hairline
                 clip: true
 
-                MediaPlayer {
-                    id: previewPlayer
-                    source: panel.previewReady ? panel.previewUrl : ""
-                    loops: panel.loopPlayback ? MediaPlayer.Infinite : 1
-                    playbackRate: panel.playbackRate
-                    videoOutput: previewVideoOut
-                    // Keep preview muted so only the live desktop wallpaper outputs audio
-                    onMediaStatusChanged: {
-                        if (mediaStatus === MediaPlayer.EndOfMedia && panel.loopPlayback && !panel.paused) {
-                            position = 0
-                            play()
-                        } else if ((mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia)
-                            && panel.previewReady && !panel.paused && playbackState !== MediaPlayer.PlayingState) {
-                            play()
-                        }
-                    }
-                }
-
-                VideoOutput {
-                    id: previewVideoOut
-                    width: 640
-                    height: 360
-                    fillMode: VideoOutput.Stretch
-                    Component.onCompleted: {
-                        if ("endOfStreamPolicy" in previewVideoOut) {
-                            previewVideoOut["endOfStreamPolicy"] = 1
-                        }
-                    }
-                }
-
-                ShaderEffectSource {
-                    id: previewVideoSource
-                    sourceItem: previewVideoOut
-                    live: panel.previewReady
-                    hideSource: true
-                    smooth: true
-                    textureSize: Qt.size(640, 360)
-                }
-
-                Image {
-                    id: previewAtlasImg
-                    source: atlas.atlasUrl
-                    visible: false
-                    smooth: true
-                    mipmap: false
-                    cache: false
-                }
-
-                ShaderEffect {
+                AsciiSurface {
+                    id: previewAscii
                     anchors.fill: parent
-                    visible: previewAtlasImg.status === Image.Ready && previewVideoOut.sourceRect.width > 0
-
-                    property var uVideo: previewVideoSource
-                    property var uAtlas: previewAtlasImg
-
-                    readonly property real previewCellW: Math.max(4, panel.charSize * 0.65)
-                    readonly property real previewCellH: Math.max(6, Math.round(previewCellW * atlas.cellAspect))
-
-                    property vector4d uScreenAndVideo: Qt.vector4d(
-                        Math.max(1, width),
-                        Math.max(1, height),
-                        previewVideoOut.sourceRect.width > 0 ? previewVideoOut.sourceRect.width : panel.previewVideoW,
-                        previewVideoOut.sourceRect.height > 0 ? previewVideoOut.sourceRect.height : panel.previewVideoH
-                    )
-                    property vector4d uCellAndAtlas: Qt.vector4d(
-                        previewCellW,
-                        previewCellH,
-                        Math.max(2, atlas.glyphCount),
-                        panel.edgeBoost
-                    )
-                    property vector4d uToneAndCrt: Qt.vector4d(
-                        panel.density,
-                        panel.contrast,
-                        panel.brightness,
-                        panel.scanlines ? panel.scanlineIntensity : 0.0
-                    )
-                    property vector4d uColorAndQuality: Qt.vector4d(
-                        panel.gamma,
-                        panel.fitMode,
-                        panel.renderQuality,
-                        0.0
-                    )
-
-                    fragmentShader: Qt.resolvedUrl("../shaders/ascii.frag.qsb")
+                    bridgeHost: false
+                    syncBridgeConfig: false
+                    videoPath: panel.videoPath
+                    charSize: Math.max(5, Math.round(panel.charSize * 0.7))
+                    density: panel.density
+                    contrast: panel.contrast
+                    brightness: panel.brightness
+                    gamma: panel.gamma
+                    edgeBoost: panel.edgeBoost
+                    scanlines: panel.scanlines
+                    scanlineIntensity: panel.scanlineIntensity
+                    rampPreset: panel.rampPreset
+                    customChars: panel.customChars
+                    fontFamily: panel.fontFamily
+                    renderQuality: 0
+                    fitMode: panel.fitMode
+                    playbackRate: panel.playbackRate
+                    paused: !panel.visible || !panel.previewReady || panel.paused
+                    loopPlayback: true
+                    muted: true
                 }
-
-                QQC2.Label {
-                    anchors.centerIn: parent
-                    visible: previewVideoOut.sourceRect.width <= 0
-                    text: "Loading GPU ASCII preview..."
-                    color: panel.textSecondary
-                    font.pixelSize: 12
-                }
-            }
-
-            // Seek bar & timestamps (synced with live desktop wallpaper when available, else preview)
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                QQC2.Label {
-                    text: panel.formatTime(AsciiBridge.durationMs > 0 ? AsciiBridge.positionMs : previewPlayer.position)
-                    color: panel.textSecondary
-                    font.pixelSize: 11
-                    font.family: "monospace"
-                }
-
-                QQC2.Slider {
-                    id: seekSlider
-                    Layout.fillWidth: true
-                    from: 0
-                    to: Math.max(1, AsciiBridge.durationMs > 0 ? AsciiBridge.durationMs : previewPlayer.duration)
-                    value: panel.userSeeking ? value : (AsciiBridge.durationMs > 0 ? AsciiBridge.positionMs : previewPlayer.position)
-
-                    onPressedChanged: {
-                        panel.userSeeking = pressed
-                        if (!pressed) {
-                            const targetMs = Math.round(value)
-                            AsciiBridge.seek(targetMs)
-                            previewPlayer.position = targetMs
-                        }
-                    }
-
-                    background: Rectangle {
-                        x: seekSlider.leftPadding
-                        y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
-                        width: seekSlider.availableWidth
-                        height: 4
-                        radius: 2
-                        color: "#26FFFFFF"
-
-                        Rectangle {
-                            width: seekSlider.visualPosition * parent.width
-                            height: parent.height
-                            radius: 2
-                            color: panel.accent
-                        }
-                    }
-                    handle: Rectangle {
-                        x: seekSlider.leftPadding + seekSlider.visualPosition * (seekSlider.availableWidth - width)
-                        y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
-                        width: 13
-                        height: 13
-                        radius: 6.5
-                        color: "#F8FAFC"
-                        border.color: panel.accent
-                        border.width: 2
-                    }
-                }
-
-                QQC2.Label {
-                    text: panel.formatTime(AsciiBridge.durationMs > 0 ? AsciiBridge.durationMs : previewPlayer.duration)
-                    color: panel.textSecondary
-                    font.pixelSize: 11
-                    font.family: "monospace"
-                }
-            }
-
-            // Playback transport bar
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                PillButton {
-                    readonly property bool playingState: AsciiBridge.durationMs > 0
-                        ? AsciiBridge.playing
-                        : (previewPlayer.playbackState === MediaPlayer.PlayingState)
-                    iconGlyph: playingState ? "⏸" : "▶"
-                    label: playingState ? "Pause" : (AsciiBridge.stopped ? "Play" : "Resume")
-                    primary: true
-                    onClicked: {
-                        if (playingState) {
-                            panel.paused = true
-                            AsciiBridge.pause()
-                            previewPlayer.pause()
-                        } else {
-                            panel.paused = false
-                            AsciiBridge.play()
-                            previewPlayer.play()
-                        }
-                        panel.settingsEdited()
-                    }
-                }
-
-                PillButton {
-                    iconGlyph: "⏹"
-                    label: "Stop"
-                    onClicked: {
-                        panel.paused = true
-                        AsciiBridge.stop()
-                        previewPlayer.stop()
-                        panel.settingsEdited()
-                    }
-                }
-
-                PillButton {
-                    iconGlyph: "↻"
-                    label: "Loop"
-                    active: panel.loopPlayback
-                    onClicked: {
-                        panel.loopPlayback = !panel.loopPlayback
-                        AsciiBridge.setLoopPlayback(panel.loopPlayback)
-                        panel.settingsEdited()
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                PillButton {
-                    iconGlyph: panel.muted ? "🔇" : "🔊"
-                    active: !panel.muted
-                    onClicked: {
-                        panel.muted = !panel.muted
-                        AsciiBridge.setMuted(panel.muted)
-                        panel.settingsEdited()
-                    }
-                }
-
-                QQC2.Slider {
-                    id: volSlider
-                    Layout.preferredWidth: 96
-                    from: 0.0
-                    to: 1.0
-                    stepSize: 0.02
-                    value: panel.volume
-                    onMoved: {
-                        panel.volume = value
-                        if (value > 0.01 && panel.muted) {
-                            panel.muted = false
-                            AsciiBridge.setMuted(false)
-                        }
-                        AsciiBridge.setVolume(value)
-                        panel.settingsEdited()
-                    }
-                }
-
-                QQC2.Label {
-                    text: Math.round(panel.volume * 100) + "%"
-                    color: panel.textSecondary
-                    font.pixelSize: 11
-                    font.family: "monospace"
-                    Layout.preferredWidth: 34
-                }
-            }
-        }
-
-        // 2. Video Source Browser
-        GlassCard {
-            QQC2.Label {
-                text: "Video Source"
-                color: panel.textPrimary
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 34
-                    radius: 9
-                    color: "#1AFFFFFF"
-                    border.width: 1
-                    border.color: pathInput.activeFocus ? panel.accent : "#24FFFFFF"
-
-                    QQC2.TextField {
-                        id: pathInput
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        background: null
-                        color: panel.textPrimary
-                        placeholderText: "Default Luffy MP4 (or enter / browse any MP4)"
-                        placeholderTextColor: "#64748B"
-                        text: panel.videoPath
-                        font.pixelSize: 12
-                        onEditingFinished: {
-                            const check = atlas.validateVideo(text.length > 0 ? text : atlas.defaultVideoUrl.toString())
-                            if (check.valid || text.trim().length === 0) {
-                                panel.validationError = ""
-                                panel.videoPath = text.trim()
-                                panel.settingsEdited()
-                            } else {
-                                panel.validationError = check.error
-                            }
-                        }
+                    anchors.fill: parent
+                    visible: previewAscii.isSwitchingVideo
+                    color: "#AA000000"
+                    QQC2.Label {
+                        anchors.centerIn: parent
+                        text: "Loading…"
+                        color: "#CBD5E1"
+                        font.pixelSize: 10
                     }
                 }
 
-                PillButton {
-                    iconGlyph: "📂"
-                    label: "Browse"
-                    primary: true
+                Rectangle {
+                    anchors.fill: parent
+                    color: thumbArea.containsMouse ? "#55000000" : "transparent"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    QQC2.Label {
+                        anchors.centerIn: parent
+                        visible: thumbArea.containsMouse
+                        text: "Change MP4"
+                        color: "#FFFFFF"
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+                }
+
+                MouseArea {
+                    id: thumbArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
                     onClicked: fileDialog.open()
                 }
-
-                PillButton {
-                    label: "Default"
-                    onClicked: {
-                        panel.validationError = ""
-                        panel.videoPath = ""
-                        panel.settingsEdited()
-                    }
-                }
             }
 
-            Rectangle {
-                visible: panel.validationError.length > 0
+            ColumnLayout {
                 Layout.fillWidth: true
-                implicitHeight: errLbl.implicitHeight + 14
-                radius: 9
-                color: panel.dangerBg
-                border.width: 1
-                border.color: panel.dangerBorder
+                spacing: 6
 
                 QQC2.Label {
-                    id: errLbl
-                    anchors {
-                        left: parent.left
-                        right: parent.right
-                        verticalCenter: parent.verticalCenter
-                        margins: 10
+                    text: atlas.videoDisplayName(panel.videoPath)
+                    color: panel.textPrimary
+                    font.pixelSize: 14
+                    font.weight: Font.Medium
+                    elide: Text.ElideMiddle
+                    Layout.fillWidth: true
+                }
+
+                QQC2.Label {
+                    text: panel.videoMetaLabel.length > 0 ? panel.videoMetaLabel : "Ready"
+                    color: panel.textSecondary
+                    font.pixelSize: 11
+                    Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.topMargin: 4
+                    MiniButton {
+                        label: "Browse"
+                        primary: true
+                        onClicked: fileDialog.open()
                     }
-                    wrapMode: Text.Wrap
-                    text: panel.validationError
-                    color: "#FECACA"
-                    font.pixelSize: 12
+                    MiniButton {
+                        label: "Auto"
+                        onClicked: panel.handleApplyAuto()
+                    }
+                    MiniButton {
+                        label: "Save"
+                        active: panel.profileDirty
+                        onClicked: panel.handleSaveManual()
+                    }
+                    MiniButton {
+                        label: "Reset"
+                        subtle: true
+                        onClicked: panel.handleResetProfile()
+                    }
+                }
+
+                QQC2.Label {
+                    visible: panel.profileMessage.length > 0
+                    text: panel.profileMessage
+                    color: panel.textMuted
+                    font.pixelSize: 10
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                 }
             }
         }
 
-        // 3. ASCII & Color Tuning
-        GlassCard {
+        // Validation error banner
+        Rectangle {
+            visible: panel.validationError.length > 0
+            Layout.fillWidth: true
+            implicitHeight: errLbl.implicitHeight + 14
+            radius: 8
+            color: panel.dangerBg
+            border.width: 1
+            border.color: panel.dangerBorder
             QQC2.Label {
-                text: "ASCII Character & Color Rendering"
-                color: panel.textPrimary
-                font.pixelSize: 13
+                id: errLbl
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
+                text: panel.validationError
+                color: "#FCA5A5"
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+            }
+        }
+
+        Hairline {}
+
+        // Visual tuning section
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            QQC2.Label {
+                text: "VISUAL"
+                color: panel.textMuted
+                font.pixelSize: 10
                 font.weight: Font.DemiBold
+                font.letterSpacing: 1.2
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                QQC2.Label {
-                    text: "Character Set"
-                    color: panel.textSecondary
-                    font.pixelSize: 12
-                    Layout.preferredWidth: 128
-                }
-
-                QQC2.ComboBox {
-                    id: rampBox
-                    Layout.fillWidth: true
-                    model: [
-                        { text: "Anime Balanced (25 chars)", value: "anime" },
-                        { text: "Compact High-Contrast (10 chars)", value: "compact" },
-                        { text: "Dense Gradient (68 chars)", value: "dense" },
-                        { text: "Minimal Blocks (5 chars)", value: "minimal" },
-                        { text: "Symbols (18 chars)", value: "symbols" },
-                        { text: "Custom Characters", value: "custom" }
-                    ]
-                    textRole: "text"
-                    valueRole: "value"
-                    currentIndex: {
-                        for (let i = 0; i < model.length; ++i) {
-                            if (model[i].value === panel.rampPreset) return i
-                        }
-                        return 0
-                    }
-                    onActivated: {
-                        panel.rampPreset = currentValue
-                        panel.settingsEdited()
-                    }
-                }
-
-                QQC2.ComboBox {
-                    id: fontBox
-                    Layout.preferredWidth: 185
-                    model: atlas.monospaceFonts
-                    currentIndex: {
-                        const idx = model.indexOf(panel.fontFamily)
-                        return idx >= 0 ? idx : 0
-                    }
-                    onActivated: {
-                        panel.fontFamily = currentText
-                        panel.settingsEdited()
-                    }
-                }
+            MinimalSlider {
+                label: "Brightness"
+                from: -0.6; to: 0.6; stepSize: 0.02
+                value: panel.brightness
+                valueText: (panel.brightness >= 0 ? "+" : "") + panel.brightness.toFixed(2)
+                onMovedValue: function(v) { panel.brightness = v; panel.markUserEdit() }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                visible: panel.rampPreset === "custom"
-
-                QQC2.Label {
-                    text: "Custom Chars"
-                    color: panel.textSecondary
-                    font.pixelSize: 12
-                    Layout.preferredWidth: 128
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-                    radius: 9
-                    color: "#1AFFFFFF"
-                    border.width: 1
-                    border.color: customField.activeFocus ? panel.accent : "#24FFFFFF"
-
-                    QQC2.TextField {
-                        id: customField
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        background: null
-                        color: panel.textPrimary
-                        font.family: "monospace"
-                        font.pixelSize: 12
-                        text: panel.customChars
-                        placeholderText: "e.g.  .:-=+*#%@"
-                        onTextEdited: {
-                            panel.customChars = text
-                            panel.settingsEdited()
-                        }
-                    }
-                }
+            MinimalSlider {
+                label: "Contrast"
+                from: 0.4; to: 3.0; stepSize: 0.05
+                value: panel.contrast
+                valueText: panel.contrast.toFixed(2)
+                onMovedValue: function(v) { panel.contrast = v; panel.markUserEdit() }
             }
 
-            GlassSliderRow {
+            MinimalSlider {
+                label: "Gamma"
+                from: 0.35; to: 2.5; stepSize: 0.05
+                value: panel.gamma
+                valueText: panel.gamma.toFixed(2)
+                onMovedValue: function(v) { panel.gamma = v; panel.markUserEdit() }
+            }
+
+            MinimalSlider {
+                label: "Density"
+                from: 0.3; to: 2.2; stepSize: 0.05
+                value: panel.density
+                valueText: panel.density.toFixed(2)
+                onMovedValue: function(v) { panel.density = v; panel.markUserEdit() }
+            }
+
+            MinimalSlider {
                 label: "Character Size"
                 from: 5; to: 28; stepSize: 1
                 value: panel.charSize
-                displayValue: Math.round(panel.charSize) + " px"
-                onMovedValue: function(v) { panel.charSize = Math.round(v); panel.settingsEdited() }
+                valueText: panel.charSize + " px"
+                onMovedValue: function(v) { panel.charSize = Math.round(v); panel.markUserEdit() }
             }
 
-            GlassSliderRow {
-                label: "Character Density"
-                from: 0.30; to: 2.20; stepSize: 0.05
-                value: panel.density
-                displayValue: panel.density.toFixed(2)
-                onMovedValue: function(v) { panel.density = v; panel.settingsEdited() }
-            }
-
-            GlassSliderRow {
-                label: "Brightness"
-                from: -0.50; to: 0.50; stepSize: 0.02
-                value: panel.brightness
-                displayValue: (panel.brightness >= 0 ? "+" : "") + panel.brightness.toFixed(2)
-                onMovedValue: function(v) { panel.brightness = v; panel.settingsEdited() }
-            }
-
-            GlassSliderRow {
-                label: "Contrast"
-                from: 0.40; to: 2.50; stepSize: 0.05
-                value: panel.contrast
-                displayValue: panel.contrast.toFixed(2)
-                onMovedValue: function(v) { panel.contrast = v; panel.settingsEdited() }
-            }
-
-            GlassSliderRow {
-                label: "Gamma"
-                from: 0.40; to: 2.20; stepSize: 0.05
-                value: panel.gamma
-                displayValue: panel.gamma.toFixed(2)
-                onMovedValue: function(v) { panel.gamma = v; panel.settingsEdited() }
-            }
-
-            GlassSliderRow {
-                label: "Edge Sharpness"
-                from: 0.0; to: 1.0; stepSize: 0.05
+            MinimalSlider {
+                label: "Edge Boost"
+                from: 0.0; to: 1.0; stepSize: 0.02
                 value: panel.edgeBoost
-                displayValue: panel.edgeBoost.toFixed(2)
-                onMovedValue: function(v) { panel.edgeBoost = v; panel.settingsEdited() }
-            }
-        }
-
-        // 4. Performance, Aspect Fit & CRT Scanlines
-        GlassCard {
-            QQC2.Label {
-                text: "Performance & Display"
-                color: panel.textPrimary
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
+                valueText: Math.round(panel.edgeBoost * 100) + "%"
+                onMovedValue: function(v) { panel.edgeBoost = v; panel.markUserEdit() }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: 12
+                Layout.topMargin: 2
 
                 QQC2.Label {
-                    text: "Render Quality"
+                    text: "Quality"
                     color: panel.textSecondary
                     font.pixelSize: 12
-                    Layout.preferredWidth: 128
+                    Layout.preferredWidth: 112
                 }
 
-                QQC2.ComboBox {
-                    Layout.fillWidth: true
-                    model: [
-                        { text: "Performance (360p FBO, 1-tap)", value: 0 },
-                        { text: "Balanced (540p FBO, 5-tap)", value: 1 },
-                        { text: "High (720p FBO, 9-tap)", value: 2 },
-                        { text: "Ultra (1080p FBO, 9-tap)", value: 3 }
-                    ]
-                    textRole: "text"
-                    valueRole: "value"
-                    currentIndex: Math.max(0, Math.min(3, panel.renderQuality))
-                    onActivated: {
-                        panel.renderQuality = currentValue
-                        panel.settingsEdited()
+                RowLayout {
+                    spacing: 5
+                    Repeater {
+                        model: ["Perf", "Low", "Balanced", "Ultra"]
+                        MiniButton {
+                            required property int index
+                            required property string modelData
+                            label: modelData
+                            active: panel.renderQuality === index
+                            onClicked: { panel.renderQuality = index; panel.markUserEdit() }
+                        }
                     }
                 }
 
-                QQC2.ComboBox {
-                    Layout.preferredWidth: 165
-                    model: [
-                        { text: "Fill (Cover)", value: 0 },
-                        { text: "Fit (Letterbox)", value: 1 }
-                    ]
-                    textRole: "text"
-                    valueRole: "value"
-                    currentIndex: Math.max(0, Math.min(1, panel.fitMode))
-                    onActivated: {
-                        panel.fitMode = currentValue
-                        panel.settingsEdited()
-                    }
-                }
-            }
+                Item { Layout.fillWidth: true }
 
-            GlassSliderRow {
-                label: "Playback Speed"
-                from: 0.25; to: 2.0; stepSize: 0.05
-                value: panel.playbackRate
-                displayValue: panel.playbackRate.toFixed(2) + "x"
-                onMovedValue: function(v) { panel.playbackRate = v; panel.settingsEdited() }
+                MiniButton {
+                    label: panel.fitMode === 0 ? "Cover" : "Contain"
+                    onClicked: { panel.fitMode = (panel.fitMode === 0 ? 1 : 0); panel.markUserEdit() }
+                }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: 12
 
-                PillButton {
-                    iconGlyph: panel.scanlines ? "✓" : ""
-                    label: "CRT Scanlines"
-                    active: panel.scanlines
-                    onClicked: {
-                        panel.scanlines = !panel.scanlines
-                        panel.settingsEdited()
-                    }
+                QQC2.Label {
+                    text: "Scanlines"
+                    color: panel.textSecondary
+                    font.pixelSize: 12
+                    Layout.preferredWidth: 112
                 }
 
-                Item { Layout.preferredWidth: 8 }
+                MiniButton {
+                    label: panel.scanlines ? "On" : "Off"
+                    active: panel.scanlines
+                    onClicked: { panel.scanlines = !panel.scanlines; panel.markUserEdit() }
+                }
 
                 QQC2.Slider {
                     Layout.fillWidth: true
                     enabled: panel.scanlines
-                    opacity: panel.scanlines ? 1.0 : 0.4
-                    from: 0.05
-                    to: 0.70
-                    stepSize: 0.05
+                    opacity: panel.scanlines ? 1.0 : 0.35
+                    from: 0.0; to: 0.85; stepSize: 0.05
                     value: panel.scanlineIntensity
-                    onMoved: {
-                        panel.scanlineIntensity = value
-                        panel.settingsEdited()
-                    }
+                    onMoved: { panel.scanlineIntensity = value; panel.markUserEdit() }
                 }
 
                 QQC2.Label {
                     text: Math.round(panel.scanlineIntensity * 100) + "%"
-                    color: panel.textSecondary
+                    color: panel.textPrimary
                     font.pixelSize: 11
                     font.family: "monospace"
-                    Layout.preferredWidth: 38
+                    horizontalAlignment: Text.AlignRight
+                    Layout.preferredWidth: 48
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                QQC2.Label {
+                    text: "Ramp / Font"
+                    color: panel.textSecondary
+                    font.pixelSize: 12
+                    Layout.preferredWidth: 112
+                }
+
+                QQC2.ComboBox {
+                    id: rampCombo
+                    model: ["anime", "compact", "dense", "minimal", "symbols", "custom"]
+                    currentIndex: Math.max(0, model.indexOf(panel.rampPreset))
+                    Layout.preferredWidth: 120
+                    onActivated: { panel.rampPreset = currentText; panel.markUserEdit() }
+                }
+
+                QQC2.ComboBox {
+                    id: fontCombo
+                    model: atlas.monospaceFonts
+                    currentIndex: Math.max(0, model.indexOf(panel.fontFamily))
+                    Layout.fillWidth: true
+                    onActivated: { panel.fontFamily = currentText; panel.markUserEdit() }
+                }
+            }
+
+            QQC2.TextField {
+                visible: panel.rampPreset === "custom"
+                Layout.fillWidth: true
+                text: panel.customChars
+                placeholderText: "Custom ASCII ramp characters (dark → light)"
+                color: panel.textPrimary
+                onTextEdited: { panel.customChars = text; panel.markUserEdit() }
+            }
+        }
+
+        Hairline {}
+
+        // Compact playback & audio section
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            MiniButton {
+                label: panel.paused ? "Play" : "Pause"
+                active: !panel.paused
+                onClicked: { panel.paused = !panel.paused; panel.settingsEdited() }
+            }
+            MiniButton {
+                label: "Loop"
+                active: panel.loopPlayback
+                onClicked: { panel.loopPlayback = !panel.loopPlayback; panel.settingsEdited() }
+            }
+            MiniButton {
+                label: panel.muted ? "Muted" : "Audio"
+                active: !panel.muted
+                onClicked: { panel.muted = !panel.muted; panel.settingsEdited() }
+            }
+
+            QQC2.Slider {
+                Layout.fillWidth: true
+                from: 0.0; to: 1.0; stepSize: 0.05
+                value: panel.volume
+                onMoved: { panel.volume = value; panel.settingsEdited() }
+            }
+
+            QQC2.Label {
+                text: panel.playbackRate.toFixed(2) + "×"
+                color: panel.textSecondary
+                font.pixelSize: 11
+                font.family: "monospace"
+            }
+
+            MiniButton {
+                label: "Speed"
+                subtle: true
+                onClicked: {
+                    const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+                    const idx = rates.findIndex(r => Math.abs(r - panel.playbackRate) < 0.05)
+                    panel.playbackRate = rates[(idx + 1) % rates.length]
+                    panel.settingsEdited()
                 }
             }
         }

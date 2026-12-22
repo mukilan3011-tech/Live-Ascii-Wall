@@ -24,6 +24,9 @@ ROLLBACK_TMP=""
 CREATED_REFERENCE_PNG=0
 CREATED_HOST_BIN=0
 PREEXIST_HOST_BIN=0
+CREATED_CLI_LINK=0
+INSTALL_DESKTOP=""
+INSTALL_DESKTOP_LABEL="KDE Plasma 6"
 CREATED_QML_INSTALL_DIR=0
 PREEXIST_QML_INSTALL_DIR=0
 CREATED_PLASMA_ENV_FILE=0
@@ -73,6 +76,7 @@ rollback_install() {
     set +e
     local rollback_errors=0
     local host_bin="${HOME}/.local/bin/ascii-wallpaper-host"
+    local cli_link="${HOME}/.local/bin/ascii-wallpaper"
     local manifest_file="${STATE_DIR}/install-manifest.json"
     local video_link="${DATA_DIR}/luffy-h264.mp4"
 
@@ -180,6 +184,13 @@ rollback_install() {
     elif [[ "$CREATED_HOST_BIN" -eq 1 ]]; then
         rm -f -- "$host_bin" || {
             warn "Rollback: failed to remove $host_bin"
+            rollback_errors=$((rollback_errors + 1))
+        }
+    fi
+
+    if [[ "$CREATED_CLI_LINK" -eq 1 && -L "$cli_link" ]]; then
+        rm -f -- "$cli_link" || {
+            warn "Rollback: failed to remove $cli_link"
             rollback_errors=$((rollback_errors + 1))
         }
     fi
@@ -341,17 +352,52 @@ else
 fi
 log "Verified ${PRETTY_NAME:-Arch Linux} (family=${DISTRO_FAMILY}, pkg_mgr=${PKG_MGR})."
 
-# 2. Verify an actual KDE Plasma 6 session
-if ! pgrep -x plasmashell >/dev/null 2>&1; then
-    fail "KDE Plasma is not running in this session."
+# 2. Detect and verify supported desktop session (KDE Plasma 6)
+DESKTOP_INFO_JSON="$(python3 "$SCRIPT_DIR/desktop_env.py" --json 2>/dev/null || true)"
+[[ -n "$DESKTOP_INFO_JSON" ]] || fail "Could not detect desktop environment."
+IFS=$'\t' read -r DETECTED_DESKTOP DETECTED_SESSION RAW_XDG_CURRENT RAW_XDG_SESSION <<< "$(python3 - "$DESKTOP_INFO_JSON" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+d = data.get("desktop", {})
+print("\t".join([
+    d.get("desktop", "unknown"),
+    d.get("session_type", "unknown"),
+    d.get("raw_xdg_current_desktop", ""),
+    d.get("raw_xdg_session_desktop", ""),
+]))
+PY
+)"
+
+RAW_DESKTOP_UPPER="${RAW_XDG_CURRENT^^}:${RAW_XDG_SESSION^^}"
+if [[ "${RAW_XDG_CURRENT,,}" == "unknown" || "${RAW_XDG_SESSION,,}" == "unknown" ]]; then
+    fail "Unsupported or unknown desktop environment (XDG_CURRENT_DESKTOP='${RAW_XDG_CURRENT:-unset}', XDG_SESSION_DESKTOP='${RAW_XDG_SESSION:-unset}'). This release supports Arch Linux with KDE Plasma 6 only."
 fi
 
-if [[ "${KDE_SESSION_VERSION:-}" != "6" ]]; then
-    PLASMA_VERSION_OUTPUT="$(plasmashell --version 2>/dev/null || true)"
-    if [[ ! "$PLASMA_VERSION_OUTPUT" =~ (^|[[:space:]])6\.[0-9]+ ]]; then
-        fail "KDE Plasma 6 not verified (plasmashell reports: ${PLASMA_VERSION_OUTPUT:-unknown})."
-    fi
+if [[ -z "$RAW_XDG_CURRENT" && -z "$RAW_XDG_SESSION" ]]; then
+    fail "Unsupported or unknown desktop environment (XDG_CURRENT_DESKTOP and XDG_SESSION_DESKTOP are unset). This release supports Arch Linux with KDE Plasma 6 only."
 fi
+
+case "$DETECTED_DESKTOP" in
+    plasma6)
+        if [[ ":${RAW_DESKTOP_UPPER}:" != *":KDE:"* && ":${RAW_DESKTOP_UPPER}:" != *":PLASMA:"* ]]; then
+            fail "Unsupported desktop environment '${DETECTED_DESKTOP}' (XDG_CURRENT_DESKTOP='${RAW_XDG_CURRENT:-unset}', XDG_SESSION_DESKTOP='${RAW_XDG_SESSION:-unset}'). Running plasmashell alone does not override desktop detection."
+        fi
+        if ! pgrep -x plasmashell >/dev/null 2>&1; then
+            fail "KDE Plasma is not running in this session."
+        fi
+        if [[ "${KDE_SESSION_VERSION:-}" != "6" ]]; then
+            PLASMA_VERSION_OUTPUT="$(plasmashell --version 2>/dev/null || true)"
+            if [[ ! "$PLASMA_VERSION_OUTPUT" =~ (^|[[:space:]])6\.[0-9]+ ]]; then
+                fail "KDE Plasma 6 not verified (plasmashell reports: ${PLASMA_VERSION_OUTPUT:-unknown})."
+            fi
+        fi
+        INSTALL_DESKTOP="plasma6"
+        INSTALL_DESKTOP_LABEL="KDE Plasma 6"
+        ;;
+    *)
+        fail "Unsupported desktop environment '${DETECTED_DESKTOP}' (session='${DETECTED_SESSION}'). This release supports Arch Linux with KDE Plasma 6 only."
+        ;;
+esac
 
 find_qsb_bin() {
     local -a candidates=(
@@ -446,8 +492,13 @@ map_dep_packages() {
 
 collect_missing_deps() {
     MISSING_DEPS=()
+    local desktop_mode="${INSTALL_DESKTOP:-plasma6}"
+    local -a req_bins=(cmake ninja g++ ffmpeg python3 pkg-config)
+    if [[ "$desktop_mode" == "plasma6" ]]; then
+        req_bins=(kpackagetool6 qdbus6 "${req_bins[@]}")
+    fi
     local bin
-    for bin in kpackagetool6 qdbus6 cmake ninja g++ ffmpeg python3 pkg-config; do
+    for bin in "${req_bins[@]}"; do
         if ! command -v "$bin" >/dev/null 2>&1; then
             MISSING_DEPS+=("$bin")
         fi
@@ -527,7 +578,7 @@ if [[ "${#MISSING_DEPS[@]}" -gt 0 ]]; then
     esac
 fi
 
-log "Verified KDE Plasma 6 and required build/runtime dependencies."
+log "Verified ${INSTALL_DESKTOP_LABEL} and required build/runtime dependencies."
 log "[1/7] System and dependency checks complete."
 
 # 3. Verify assets
@@ -548,15 +599,12 @@ fi
 for managed_dir in \
     "${HOME}/.local/bin" \
     "$QML_INSTALL_DIR" \
-    "$PLASMA_PKG_DIR" \
     "$DATA_DIR" \
-    "$STATE_DIR" \
-    "$PLASMA_ENV_DIR"
+    "$STATE_DIR"
 do
     assert_safe_under_home "$managed_dir"
 done
 for managed_file in \
-    "$PLASMA_ENV_FILE" \
     "${HOME}/.local/bin/ascii-wallpaper-host" \
     "${STATE_DIR}/install-manifest.json" \
     "$STATE_FILE"
@@ -564,20 +612,27 @@ do
     [[ ! -L "$managed_file" ]] || fail "Refusing to operate on symlinked managed file: $managed_file"
 done
 
-# Track whether plasmashell already mapped an older version of our C++ QML plugin
 NEED_PLASMA_RELOAD=0
-PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
-if [[ -n "$PLASMA_PID" ]]; then
-    if grep -q "libasciiluffyplugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
-        NEED_PLASMA_RELOAD=1
-    fi
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    for managed_dir in "$PLASMA_PKG_DIR" "$PLASMA_ENV_DIR"; do
+        assert_safe_under_home "$managed_dir"
+    done
+    [[ ! -L "$PLASMA_ENV_FILE" ]] || fail "Refusing to operate on symlinked managed file: $PLASMA_ENV_FILE"
 
-    if ! proc_env_has_qml_path "$PLASMA_PID" "QML_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
-        NEED_PLASMA_RELOAD=1
-    fi
+    # Track whether plasmashell already mapped an older version of our C++ QML plugin
+    PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
+    if [[ -n "$PLASMA_PID" ]]; then
+        if grep -q "libasciiluffyplugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
+            NEED_PLASMA_RELOAD=1
+        fi
 
-    if ! proc_env_has_qml_path "$PLASMA_PID" "QML2_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
-        NEED_PLASMA_RELOAD=1
+        if ! proc_env_has_qml_path "$PLASMA_PID" "QML_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
+            NEED_PLASMA_RELOAD=1
+        fi
+
+        if ! proc_env_has_qml_path "$PLASMA_PID" "QML2_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
+            NEED_PLASMA_RELOAD=1
+        fi
     fi
 fi
 
@@ -601,12 +656,16 @@ track_missing_dirs \
     "${HOME}/.local/lib/qt6/qml/org/ascii" \
     "$QML_INSTALL_DIR" \
     "${HOME}/.config" \
-    "${HOME}/.config/plasma-workspace" \
-    "$PLASMA_ENV_DIR" \
     "${HOME}/.local/share" \
     "$DATA_DIR" \
     "${HOME}/.local/state" \
     "$STATE_DIR"
+
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    track_missing_dirs \
+        "${HOME}/.config/plasma-workspace" \
+        "$PLASMA_ENV_DIR"
+fi
 
 if [[ -f "${HOME}/.local/bin/ascii-wallpaper-host" ]]; then
     PREEXIST_HOST_BIN=1
@@ -622,11 +681,13 @@ else
     CREATED_QML_INSTALL_DIR=1
 fi
 
-if [[ -f "$PLASMA_ENV_FILE" ]]; then
-    PREEXIST_PLASMA_ENV_FILE=1
-    cp -a "$PLASMA_ENV_FILE" "$ROLLBACK_TMP/plasma_env.bak"
-else
-    CREATED_PLASMA_ENV_FILE=1
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    if [[ -f "$PLASMA_ENV_FILE" ]]; then
+        PREEXIST_PLASMA_ENV_FILE=1
+        cp -a "$PLASMA_ENV_FILE" "$ROLLBACK_TMP/plasma_env.bak"
+    else
+        CREATED_PLASMA_ENV_FILE=1
+    fi
 fi
 
 if [[ -f "${STATE_DIR}/install-manifest.json" ]]; then
@@ -639,16 +700,38 @@ if [[ -f "$STATE_FILE" ]]; then
     cp -a "$STATE_FILE" "$ROLLBACK_TMP/state_file.bak"
 fi
 
-if [[ -d "$PLASMA_PKG_DIR" ]]; then
+if [[ "$INSTALL_DESKTOP" == "plasma6" && -d "$PLASMA_PKG_DIR" ]]; then
     PREEXIST_PLASMA_PKG_DIR=1
     cp -a "$PLASMA_PKG_DIR" "$ROLLBACK_TMP/plasma_pkg.bak"
 fi
 
-log "[3/7] Installing QML module..."
+log "[3/7] Installing QML module and host binary..."
 cmake --install "$BUILD_DIR"
 
-# 8. Configure QML import paths for future KDE Plasma sessions (atomic update)
-log "Configuring KDE Plasma QML import paths..."
+CLI_LINK="${HOME}/.local/bin/ascii-wallpaper"
+CLI_TARGET_REAL="$(readlink -f -- "$SCRIPT_DIR/ascii-wallpaper" 2>/dev/null || true)"
+if [[ ! -e "$CLI_LINK" && ! -L "$CLI_LINK" ]]; then
+    ln -s "$SCRIPT_DIR/ascii-wallpaper" "$CLI_LINK"
+    CREATED_CLI_LINK=1
+elif [[ -L "$CLI_LINK" ]]; then
+    EXISTING_CLI_REAL="$(readlink -f -- "$CLI_LINK" 2>/dev/null || true)"
+    if [[ -n "$CLI_TARGET_REAL" && -n "$EXISTING_CLI_REAL" && "$EXISTING_CLI_REAL" == "$CLI_TARGET_REAL" ]]; then
+        log "Reusing verified CLI symlink: $CLI_LINK"
+    else
+        warn "Preserving existing symlink at $CLI_LINK (target does not match $SCRIPT_DIR/ascii-wallpaper)."
+    fi
+else
+    warn "Preserving existing file at $CLI_LINK."
+fi
+
+SYSTEMD_ENV_UPDATED=0
+HAD_QML_IMPORT=0
+HAD_QML2_IMPORT=0
+QML_USER_DIR="${HOME}/.local/lib/qt6/qml"
+
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    # 8. Configure QML import paths for future KDE Plasma sessions (atomic update)
+    log "Configuring KDE Plasma QML import paths..."
 
 mkdir -p "$PLASMA_ENV_DIR"
 [[ ! -L "$PLASMA_ENV_FILE" ]] || fail "Refusing to operate on symlinked Plasma env file: $PLASMA_ENV_FILE"
@@ -752,6 +835,7 @@ if command -v systemctl >/dev/null 2>&1; then
         fail "Could not update the systemd user environment."
     SYSTEMD_ENV_UPDATED=1
 fi
+fi
 
 # 9. Link default video cleanly into user data dir (never overwrite user files or unrelated symlinks)
 mkdir -p "$DATA_DIR"
@@ -771,30 +855,36 @@ else
     warn "Preserving existing user file at $VIDEO_LINK."
 fi
 
-# 10. Install or upgrade Plasma/Wallpaper KPackage for current user only
-log "[4/7] Installing Plasma 6 wallpaper plugin '$PLUGIN_ID'..."
-if kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; then
-    PREEXIST_KPKG=1
-    KPKG_UPGRADED=1
-    kpackagetool6 --type Plasma/Wallpaper --upgrade "$PROJECT_DIR/wallpaper"
-else
-    if [[ -d "$PLASMA_PKG_DIR" && ! -L "$PLASMA_PKG_DIR" ]]; then
-        # Recover cleanly from a previously interrupted installation that left a partial plugin dir
-        if [[ ! -e "$PLASMA_PKG_DIR/metadata.json" ]] || grep -Fq "\"Id\": \"${PLUGIN_ID}\"" "$PLASMA_PKG_DIR/metadata.json" 2>/dev/null || grep -Fq "\"Id\":\"${PLUGIN_ID}\"" "$PLASMA_PKG_DIR/metadata.json" 2>/dev/null; then
-            warn "Recovering from incomplete prior package directory at $PLASMA_PKG_DIR..."
-            rm -rf -- "$PLASMA_PKG_DIR"
-        else
-            fail "Existing directory at $PLASMA_PKG_DIR is not recognized as $PLUGIN_ID; refusing to overwrite."
+# 10. Install or upgrade Plasma/Wallpaper KPackage for current user only (KDE Plasma 6)
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    log "[4/7] Installing Plasma 6 wallpaper plugin '$PLUGIN_ID'..."
+    if kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; then
+        PREEXIST_KPKG=1
+        KPKG_UPGRADED=1
+        kpackagetool6 --type Plasma/Wallpaper --upgrade "$PROJECT_DIR/wallpaper"
+    else
+        if [[ -d "$PLASMA_PKG_DIR" && ! -L "$PLASMA_PKG_DIR" ]]; then
+            # Recover cleanly from a previously interrupted installation that left a partial plugin dir
+            if [[ ! -e "$PLASMA_PKG_DIR/metadata.json" ]] || grep -Fq "\"Id\": \"${PLUGIN_ID}\"" "$PLASMA_PKG_DIR/metadata.json" 2>/dev/null || grep -Fq "\"Id\":\"${PLUGIN_ID}\"" "$PLASMA_PKG_DIR/metadata.json" 2>/dev/null; then
+                warn "Recovering from incomplete prior package directory at $PLASMA_PKG_DIR..."
+                rm -rf -- "$PLASMA_PKG_DIR"
+            else
+                fail "Existing directory at $PLASMA_PKG_DIR is not recognized as $PLUGIN_ID; refusing to overwrite."
+            fi
         fi
+        CREATED_KPKG=1
+        kpackagetool6 --type Plasma/Wallpaper --install "$PROJECT_DIR/wallpaper"
     fi
-    CREATED_KPKG=1
-    kpackagetool6 --type Plasma/Wallpaper --install "$PROJECT_DIR/wallpaper"
+else
+    log "[4/7] Skipping Plasma 6 wallpaper plugin installation (desktop=${INSTALL_DESKTOP})."
 fi
 
 # 10. Verify installation files and offline render test
 log "[5/7] Verifying installed files and GPU shader..."
-[[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/metadata.json" ]] || fail "Wallpaper metadata.json missing after install."
-[[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/contents/shaders/ascii.frag.qsb" ]] || fail "Compiled shader ascii.frag.qsb missing after install."
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    [[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/metadata.json" ]] || fail "Wallpaper metadata.json missing after install."
+    [[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/contents/shaders/ascii.frag.qsb" ]] || fail "Compiled shader ascii.frag.qsb missing after install."
+fi
 [[ -f "${QML_INSTALL_DIR}/qmldir" ]] || fail "QML module qmldir missing after install."
 [[ -f "${QML_INSTALL_DIR}/libasciiluffypluginplugin.so" ]] || fail "QML plugin shared library missing after install."
 [[ -x "${HOME}/.local/bin/ascii-wallpaper-host" ]] || fail "Standalone host binary missing after install."
@@ -848,55 +938,65 @@ except BaseException:
 PY
 [[ "$PREEXIST_MANIFEST" -eq 0 ]] && CREATED_MANIFEST=1 || true
 
-kpackagetool6 --type Plasma/Wallpaper --list | grep -q "$PLUGIN_ID" || fail "kpackagetool6 did not list $PLUGIN_ID."
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    kpackagetool6 --type Plasma/Wallpaper --list | grep -q "$PLUGIN_ID" || fail "kpackagetool6 did not list $PLUGIN_ID."
+fi
 
 "$BUILD_DIR/ascii-render-check" >/dev/null
 log "Verified glyph atlas generator and compiled shader."
 
-# 11. Backup existing wallpaper configuration before modifying active wallpaper
-log "[6/7] Backing up the existing desktop wallpaper..."
-python3 "$SCRIPT_DIR/plasma-wallpaper.py" backup --state-file "$STATE_FILE"
-if [[ "$PREEXIST_STATE_FILE" -eq 0 && -f "$STATE_FILE" ]]; then
-    CREATED_STATE_FILE=1
+if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
+    # 11. Backup existing wallpaper configuration before modifying active wallpaper
+    log "[6/7] Backing up the existing desktop wallpaper..."
+    python3 "$SCRIPT_DIR/plasma-wallpaper.py" backup --state-file "$STATE_FILE"
+    if [[ "$PREEXIST_STATE_FILE" -eq 0 && -f "$STATE_FILE" ]]; then
+        CREATED_STATE_FILE=1
+    fi
+
+    # Reload Plasma when its current process lacks the required QML environment
+    if [[ "$NEED_PLASMA_RELOAD" -eq 1 ]]; then
+        command -v systemctl >/dev/null 2>&1 ||
+            fail "Plasma needs reloading, but systemctl is unavailable."
+
+        log "Reloading Plasma to apply the QML environment..."
+        PLASMA_RELOAD_ATTEMPTED=1
+        systemctl --user restart plasma-plasmashell.service ||
+            fail "Could not restart Plasma."
+
+        PLASMA_READY=0
+        for _ in $(seq 1 40); do
+            PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
+
+            if [[ -n "$PLASMA_PID" ]] &&
+               proc_env_has_qml_path "$PLASMA_PID" "QML_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml" &&
+               proc_env_has_qml_path "$PLASMA_PID" "QML2_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
+                PLASMA_READY=1
+                break
+            fi
+
+            sleep 0.5
+        done
+
+        [[ "$PLASMA_READY" -eq 1 ]] ||
+            fail "Plasma restarted but did not inherit the required QML import paths. Wallpaper was not activated."
+    fi
+
+    # 12. Activate ASCII wallpaper on all current desktop screens and verify
+    log "[7/7] Activating Luffy ASCII wallpaper on all screens..."
+    ACTIVATION_ATTEMPTED=1
+    python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --video-path "$VIDEO_PATH"
+
+    # Default login autostart to disabled on fresh install (ASCII runs now; previous wallpaper returns on next login)
+    if [[ ! -f "${STATE_DIR}/autostart.json" && ! -L "${STATE_DIR}/autostart.json" ]]; then
+        python3 "$SCRIPT_DIR/wallpaper_ctl.py" --backend plasma6 autostart disable >/dev/null ||
+            fail "Could not initialize default autostart=disabled policy."
+    fi
+
+    INSTALL_COMPLETE=1
+
+    printf '\n'
+    printf '\033[1;32m  ✓ ASCII LIVE WALLPAPER INSTALLED SUCCESSFULLY!\033[0m\n'
+    printf '\033[1;36m  Your Luffy wallpaper is now active on KDE Plasma.\033[0m\n'
+    printf '\n'
+    printf '  Get started: ascii-wallpaper help\n\n'
 fi
-
-# Reload Plasma when its current process lacks the required QML environment
-if [[ "$NEED_PLASMA_RELOAD" -eq 1 ]]; then
-    command -v systemctl >/dev/null 2>&1 ||
-        fail "Plasma needs reloading, but systemctl is unavailable."
-
-    log "Reloading Plasma to apply the QML environment..."
-    PLASMA_RELOAD_ATTEMPTED=1
-    systemctl --user restart plasma-plasmashell.service ||
-        fail "Could not restart Plasma."
-
-    PLASMA_READY=0
-    for _ in $(seq 1 40); do
-        PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
-
-        if [[ -n "$PLASMA_PID" ]] &&
-           proc_env_has_qml_path "$PLASMA_PID" "QML_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml" &&
-           proc_env_has_qml_path "$PLASMA_PID" "QML2_IMPORT_PATH" "${HOME}/.local/lib/qt6/qml"; then
-            PLASMA_READY=1
-            break
-        fi
-
-        sleep 0.5
-    done
-
-    [[ "$PLASMA_READY" -eq 1 ]] ||
-        fail "Plasma restarted but did not inherit the required QML import paths. Wallpaper was not activated."
-fi
-
-# 12. Activate ASCII wallpaper on all current desktop screens and verify
-log "[7/7] Activating Luffy ASCII wallpaper on all screens..."
-ACTIVATION_ATTEMPTED=1
-python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --video-path "$VIDEO_PATH"
-
-INSTALL_COMPLETE=1
-
-printf '\n'
-printf '\033[1;32m  ✓ ASCII LIVE WALLPAPER INSTALLED SUCCESSFULLY!\033[0m\n'
-printf '\033[1;36m  Your Luffy wallpaper is now active on KDE Plasma.\033[0m\n'
-printf '\n'
-printf '  Get started: ascii-wallpaper help\n\n'

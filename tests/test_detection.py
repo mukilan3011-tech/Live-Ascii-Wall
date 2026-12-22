@@ -244,11 +244,20 @@ class TestSessionAndDesktopDetection(unittest.TestCase):
             hypr = detect_desktop_env(env={}, running_processes=set(), override="hyprland")
             self.assertTrue(hypr.override_applied)
             self.assertEqual(hypr.desktop, "hyprland")
-            hypr_compat = assess_compatibility(hypr, detect_distro(os_rel))
-            self.assertTrue(hypr_compat.detected)
-            self.assertFalse(hypr_compat.implemented)
-            self.assertFalse(hypr_compat.verified)
-            self.assertEqual(hypr_compat.status_label, "unsupported")
+            # Hyprland is not yet implemented -> unsupported
+            hypr_fedora = assess_compatibility(hypr, detect_distro(os_rel))
+            self.assertTrue(hypr_fedora.detected)
+            self.assertFalse(hypr_fedora.implemented)
+            self.assertFalse(hypr_fedora.verified)
+            self.assertEqual(hypr_fedora.status_label, "unsupported")
+
+            arch_rel = Path(d) / "arch-release"
+            arch_rel.write_text('ID=arch\nPRETTY_NAME="Arch Linux"\n', encoding="utf-8")
+            hypr_arch = assess_compatibility(hypr, detect_distro(arch_rel))
+            self.assertTrue(hypr_arch.detected)
+            self.assertFalse(hypr_arch.implemented)
+            self.assertFalse(hypr_arch.verified)
+            self.assertEqual(hypr_arch.status_label, "unsupported")
 
     def test_xfce_compositor_detection_and_conflicts(self) -> None:
         # All 4 supported XFCE Wayland compositors agree with XfceBackend

@@ -126,6 +126,29 @@ int main(int argc, char **argv)
         CHECK(clean.value(QStringLiteral("Contrast")).toDouble() == 0.4,
               "Contrast must clamp to lower bound 0.4");
 
+        // Verify custom VideoPath persistence & cross-instance configFileChanged live notification
+        const QString customVideo = QStringLiteral("/mnt/storage/Downloads/My Video #1.mp4");
+        QVariantMap videoUpdate;
+        videoUpdate[QStringLiteral("VideoPath")] = customVideo;
+        CHECK(store.save(videoUpdate), "ConfigStore::save VideoPath should succeed");
+
+        ConfigStore watcherStore;
+        int changedCount = 0;
+        QObject::connect(&watcherStore, &ConfigStore::configFileChanged, [&changedCount]() {
+            ++changedCount;
+        });
+        ConfigStore writerStore;
+        QVariantMap secondUpdate;
+        secondUpdate[QStringLiteral("VideoPath")] = QStringLiteral("/home/user/Videos/second clip.mp4");
+        CHECK(writerStore.save(secondUpdate), "Second ConfigStore::save should succeed");
+        for (int i = 0; i < 10 && changedCount == 0; ++i) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        CHECK(changedCount >= 1, "Watcher ConfigStore must emit configFileChanged on cross-instance save");
+        CHECK(watcherStore.load().value(QStringLiteral("VideoPath")).toString()
+                  == QStringLiteral("/home/user/Videos/second clip.mp4"),
+              "Reloaded VideoPath must match saved custom absolute path");
+
         if (hadXdg) {
             qputenv("XDG_CONFIG_HOME", prevXdg);
         } else {

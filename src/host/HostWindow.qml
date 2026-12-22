@@ -40,7 +40,7 @@ Window {
         onActiveErrorTextChanged: {
             if (surface.activeErrorText.length > 0) {
                 console.error("[ascii-wallpaper-host] Video error:", surface.activeErrorText)
-                if (win.hostOptions.quitOnError) {
+                if (win.hostOptions.quitOnError && !surface.hasLoadedMedia) {
                     Qt.exit(1)
                 }
             }

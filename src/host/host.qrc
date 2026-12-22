@@ -1,7 +1,6 @@
 <RCC>
   <qresource prefix="/ascii/host">
     <file>HostWindow.qml</file>
-    <file>LayerShellSurface.qml</file>
     <file>X11DesktopSurface.qml</file>
   </qresource>
 </RCC>

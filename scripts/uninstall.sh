@@ -126,8 +126,7 @@ for managed_dir in \
     "$STATE_DIR" \
     "$CONFIG_DIR" \
     "$PLASMA_ENV_DIR" \
-    "${HOME}/.config/autostart" \
-    "${HOME}/.config/hypr"
+    "${HOME}/.config/autostart"
 do
     assert_safe_under_home "$managed_dir"
 done
@@ -176,13 +175,13 @@ PY
 # 1. Fail-closed detection of installation state
 KPKG_AVAILABLE=0
 KPKG_INSTALLED=0
-PLUGIN_INSTALLED=0
+PLASMA_PLUGIN_INSTALLED=0
 
 if command -v kpackagetool6 >/dev/null 2>&1; then
     KPKG_AVAILABLE=1
     if kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; then
         KPKG_INSTALLED=1
-        PLUGIN_INSTALLED=1
+        PLASMA_PLUGIN_INSTALLED=1
     else
         # Verify kpackagetool6 itself can list Plasma/Wallpaper packages before assuming absence.
         if ! kpackagetool6 --type Plasma/Wallpaper --list >/dev/null 2>&1; then
@@ -195,12 +194,12 @@ if [[ -d "$PLASMA_PKG_DIR" && "$KPKG_INSTALLED" -eq 0 ]]; then
     fail "Plasma package directory exists, but kpackagetool6 did not confirm the package is installed. Preserving files and aborting uninstall; inspect the package manually."
 fi
 
-if [[ -d "$PLASMA_PKG_DIR" || -d "$QML_INSTALL_DIR" ]]; then
-    PLUGIN_INSTALLED=1
+if [[ -d "$PLASMA_PKG_DIR" ]]; then
+    PLASMA_PLUGIN_INSTALLED=1
 fi
 
-if [[ "$KPKG_AVAILABLE" -eq 0 && "$PLUGIN_INSTALLED" -eq 1 ]]; then
-    fail "kpackagetool6 is unavailable while plugin files exist; cannot safely verify or remove Plasma package."
+if [[ "$KPKG_AVAILABLE" -eq 0 && "$PLASMA_PLUGIN_INSTALLED" -eq 1 ]]; then
+    fail "kpackagetool6 is unavailable while Plasma plugin files exist; cannot safely verify or remove Plasma package."
 fi
 
 APPLETS_PERSISTED=0
@@ -215,7 +214,7 @@ fi
 
 # 2. Fail-closed active wallpaper inspection before any destructive cleanup
 ACTIVE_STATE="0"
-if [[ "$PLUGIN_INSTALLED" -eq 1 || "$APPLETS_PERSISTED" -eq 1 || "$PLASMA_RUNNING" -eq 1 ]]; then
+if [[ "$PLASMA_PLUGIN_INSTALLED" -eq 1 || "$APPLETS_PERSISTED" -eq 1 || "$PLASMA_RUNNING" -eq 1 ]]; then
     command -v qdbus6 >/dev/null 2>&1 ||
         fail "qdbus6 is unavailable while Plasma plugin or desktop state requires verification; aborting uninstall."
     if ! ACTIVE_STATE="$(query_active_ascii_wallpapers)"; then
@@ -254,6 +253,33 @@ if [[ "$ACTIVE_STATE" == "1" ]]; then
     if [[ "$VERIFY_STATE" != "0" ]]; then
         fail "Verification failed: '$PLUGIN_ID' is still active on a Plasma desktop; aborting uninstall."
     fi
+fi
+
+# 3c. Clean up verified project-owned standalone XDG autostart entries BEFORE removing CLI
+AUTOSTART_DIR="${HOME}/.config/autostart"
+for de_entry in \
+    "ascii-wallpaper.desktop" \
+    "ascii-wallpaper-cosmic.desktop" \
+    "ascii-wallpaper-xfce.desktop" \
+    "ascii-wallpaper-cinnamon.desktop" \
+    "ascii-wallpaper-gnome.desktop"
+do
+    desktop_path="${AUTOSTART_DIR}/${de_entry}"
+    if [[ -L "$desktop_path" ]]; then
+        warn "Preserving symlinked autostart file: $desktop_path"
+    elif [[ -f "$desktop_path" ]]; then
+        if grep -Fqx "X-ASCII-Wallpaper-Managed=true" "$desktop_path"; then
+            log "Removing managed XDG autostart entry $desktop_path..."
+            rm -f "$desktop_path"
+        else
+            warn "Preserving $desktop_path: missing project ownership marker."
+        fi
+    fi
+done
+rmdir --ignore-fail-on-non-empty "$AUTOSTART_DIR" 2>/dev/null || true
+
+if [[ -f "${STATE_DIR}/autostart.json" && ! -L "${STATE_DIR}/autostart.json" ]]; then
+    rm -f -- "${STATE_DIR}/autostart.json"
 fi
 
 # 4. Remove Plasma wallpaper package (user-local only)
@@ -625,199 +651,6 @@ PY
         fi
     else
         warn "Preserving $PLASMA_ENV_FILE: ownership marker not found."
-    fi
-fi
-
-# 7b. Remove only verified project-owned standalone XDG autostart and Hyprland autostart entries
-AUTOSTART_DIR="${HOME}/.config/autostart"
-for de_entry in \
-    "ascii-wallpaper-cosmic.desktop" \
-    "ascii-wallpaper-xfce.desktop" \
-    "ascii-wallpaper-cinnamon.desktop" \
-    "ascii-wallpaper-gnome.desktop"
-do
-    desktop_path="${AUTOSTART_DIR}/${de_entry}"
-    if [[ -L "$desktop_path" ]]; then
-        warn "Preserving symlinked autostart file: $desktop_path"
-    elif [[ -f "$desktop_path" ]]; then
-        if grep -Fqx "X-ASCII-Wallpaper-Managed=true" "$desktop_path"; then
-            log "Removing managed XDG autostart entry $desktop_path..."
-            rm -f "$desktop_path"
-        else
-            warn "Preserving $desktop_path: missing project ownership marker."
-        fi
-    fi
-done
-rmdir --ignore-fail-on-non-empty "$AUTOSTART_DIR" 2>/dev/null || true
-
-HYPR_CONF_FILE="${HOME}/.config/hypr/hyprland.conf"
-HYPR_INCLUDE_FILE="${HOME}/.config/hypr/ascii-wallpaper.conf"
-HYPR_CONFIG_SAFE=1
-if [[ -f "$HYPR_CONF_FILE" && ! -L "$HYPR_CONF_FILE" ]] && {
-    grep -Fq "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)" "$HYPR_CONF_FILE" ||
-    grep -Fq "# END ASCII-WALLPAPER AUTOSTART" "$HYPR_CONF_FILE"
-}; then
-    log "Validating and removing ASCII-Wallpaper autostart block from $HYPR_CONF_FILE..."
-    if ! python3 - "$HYPR_CONF_FILE" <<'PY'
-import os
-import pathlib
-import stat
-import sys
-import tempfile
-
-path = pathlib.Path(sys.argv[1])
-begin = "# BEGIN ASCII-WALLPAPER AUTOSTART (managed)"
-end = "# END ASCII-WALLPAPER AUTOSTART"
-separator = "# ASCII-WALLPAPER MANAGED SEPARATOR"
-
-try:
-    original = path.read_text(encoding="utf-8")
-    lines = original.splitlines(keepends=True)
-except UnicodeError as exc:
-    print(f"Hyprland config is not valid UTF-8; preserving it unchanged: {exc}", file=sys.stderr)
-    sys.exit(2)
-except OSError as exc:
-    print(f"Could not read Hyprland config: {exc}", file=sys.stderr)
-    sys.exit(2)
-
-begin_count = sum(line.strip() == begin for line in lines)
-end_count = sum(line.strip() == end for line in lines)
-if begin_count != end_count or begin_count > 1:
-    print("Malformed or duplicated ASCII-Wallpaper Hyprland markers; preserving config.", file=sys.stderr)
-    sys.exit(2)
-
-out = []
-in_block = False
-for line in lines:
-    marker = line.strip()
-    if marker == begin:
-        if in_block:
-            print("Nested ASCII-Wallpaper Hyprland marker; preserving config.", file=sys.stderr)
-            sys.exit(2)
-        if out and not out[-1].strip():
-            out.pop()
-        in_block = True
-        continue
-    if marker == end:
-        if not in_block:
-            print("Unmatched ASCII-Wallpaper Hyprland end marker; preserving config.", file=sys.stderr)
-            sys.exit(2)
-        in_block = False
-        continue
-    if in_block:
-        continue
-    if marker == separator:
-        if out and out[-1].endswith("\r\n"):
-            out[-1] = out[-1][:-2]
-        elif out and out[-1].endswith("\n"):
-            out[-1] = out[-1][:-1]
-        continue
-    out.append(line)
-
-if in_block:
-    print("Unclosed ASCII-Wallpaper Hyprland marker block; preserving config.", file=sys.stderr)
-    sys.exit(2)
-
-updated = "".join(out)
-if updated == original:
-    sys.exit(0)
-
-mode = stat.S_IMODE(path.stat().st_mode)
-fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(updated)
-    os.chmod(tmp_name, mode)
-    os.replace(tmp_name, path)
-except Exception:
-    try:
-        os.unlink(tmp_name)
-    except OSError:
-        pass
-    raise
-PY
-    then
-        HYPR_CONFIG_SAFE=0
-        warn "Could not safely update $HYPR_CONF_FILE; preserving the Hyprland config and include file."
-    fi
-fi
-
-if [[ "$HYPR_CONFIG_SAFE" -eq 1 && -f "$HYPR_INCLUDE_FILE" && ! -L "$HYPR_INCLUDE_FILE" ]]; then
-    if grep -Fqx "# Managed by ASCII-Wallpaper (Hyprland autostart)" "$HYPR_INCLUDE_FILE"; then
-        log "Removing only ASCII-Wallpaper-managed entries from $HYPR_INCLUDE_FILE..."
-        if ! python3 - "$HYPR_INCLUDE_FILE" "${HOME}/.local/bin/ascii-wallpaper" "$SCRIPT_DIR/ascii-wallpaper" <<'PY'
-import os
-import pathlib
-import shlex
-import stat
-import sys
-import tempfile
-
-path = pathlib.Path(sys.argv[1])
-expected_cli_paths = {str(pathlib.Path(value)) for value in sys.argv[2:]}
-marker = "# Managed by ASCII-Wallpaper (Hyprland autostart)"
-managed_comment = "# Managed via 'ascii-wallpaper autostart enable|disable'."
-
-try:
-    original = path.read_text(encoding="utf-8")
-except UnicodeError as exc:
-    print(f"Hyprland include is not valid UTF-8; preserving it unchanged: {exc}", file=sys.stderr)
-    sys.exit(2)
-except OSError as exc:
-    print(f"Could not read Hyprland include: {exc}", file=sys.stderr)
-    sys.exit(2)
-
-lines = original.splitlines(keepends=True)
-marker_count = sum(line.rstrip("\r\n") == marker for line in lines)
-if marker_count != 1:
-    print("Duplicate or malformed ASCII-Wallpaper include marker; preserving include file.", file=sys.stderr)
-    sys.exit(2)
-
-out = []
-for line in lines:
-    stripped = line.strip()
-    if line.rstrip("\r\n") == marker or stripped == managed_comment:
-        continue
-
-    if stripped.startswith("exec-once") and "=" in stripped:
-        key, value = stripped.split("=", 1)
-        if key.strip() == "exec-once":
-            try:
-                argv = shlex.split(value.strip())
-            except ValueError:
-                argv = []
-            if len(argv) == 4 and argv[0] in expected_cli_paths and argv[1:] == ["--backend", "hyprland", "start"]:
-                continue
-
-    out.append(line)
-
-updated = "".join(out)
-if updated == original:
-    sys.exit(0)
-
-if not updated.strip():
-    path.unlink()
-    sys.exit(0)
-
-mode = stat.S_IMODE(path.stat().st_mode)
-fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(updated)
-    os.chmod(tmp_name, mode)
-    os.replace(tmp_name, path)
-except Exception:
-    try:
-        os.unlink(tmp_name)
-    except OSError:
-        pass
-    raise
-PY
-        then
-            warn "Could not safely update $HYPR_INCLUDE_FILE; preserving it."
-        fi
-    else
-        warn "Preserving $HYPR_INCLUDE_FILE: missing project ownership marker."
     fi
 fi
 
