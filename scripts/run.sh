@@ -47,7 +47,15 @@ for arg in "$@"; do
     fi
 done
 
-if [[ "$HAS_VIDEO_ARG" -eq 0 ]]; then
+HAS_SAVED_VIDEO=0
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/ascii-wallpaper/config.json"
+if [[ -f "$CONFIG_FILE" ]]; then
+    if python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if isinstance(d, dict) and str(d.get("VideoPath") or "").strip() else 1)' "$CONFIG_FILE" 2>/dev/null; then
+        HAS_SAVED_VIDEO=1
+    fi
+fi
+
+if [[ "$HAS_VIDEO_ARG" -eq 0 && "$HAS_SAVED_VIDEO" -eq 0 ]]; then
     python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --restart --video-path "$VIDEO_PATH" "$@"
 else
     python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --restart "$@"

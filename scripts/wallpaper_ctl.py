@@ -209,8 +209,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "restart":
+            target_video = args.video_path if args.video_path is not None else str(DEFAULT_VIDEO_PATH)
             backend.restart(
-                video_path=args.video_path,
+                video_path=target_video,
                 extra_args=unknown,
                 state_file=state_file,
             )

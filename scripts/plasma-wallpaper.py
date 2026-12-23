@@ -19,6 +19,7 @@ APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_CONFIG_FILE = Path.home() / ".config" / "ascii-wallpaper" / "config.json"
 DEFAULT_AUTOSTART_PREF_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "autostart.json"
+DEFAULT_VIDEO_PATH = Path(__file__).resolve().parent.parent / "assets" / "luffy-h264.mp4"
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -42,6 +43,19 @@ def atomic_write_text(path: Path, content: str) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+def load_shared_config() -> dict[str, Any]:
+    """Load ~/.config/ascii-wallpaper/config.json if present."""
+    if not DEFAULT_CONFIG_FILE.is_file():
+        return {}
+    try:
+        loaded = json.loads(DEFAULT_CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Failed to read shared configuration {DEFAULT_CONFIG_FILE}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise RuntimeError(f"Invalid shared configuration format in {DEFAULT_CONFIG_FILE}: expected JSON object.")
+    return loaded
 
 
 def sync_shared_config(updates: dict[str, Any]) -> None:
@@ -438,6 +452,87 @@ def validate_video_file(path_str: str) -> str:
     return resolved
 
 
+SHARED_PLASMA_CONFIG_KEYS = (
+    "CharSize",
+    "Density",
+    "Contrast",
+    "Brightness",
+    "Gamma",
+    "EdgeBoost",
+    "Scanlines",
+    "ScanlineIntensity",
+    "RampPreset",
+    "CustomChars",
+    "FontFamily",
+    "RenderQuality",
+    "FitMode",
+    "PlaybackRate",
+    "Loop",
+    "Volume",
+    "Muted",
+    "TransitionsEnabled",
+    "TransitionDurationMs",
+    "TransitionMode",
+    "TransitionSelectedId",
+    "TransitionIntensity",
+    "TransitionEasing",
+    "TransitionQuality",
+    "TransitionDisabledIds",
+)
+
+
+def _has_explicit_visual_override(args: argparse.Namespace) -> bool:
+    return any(
+        val is not None
+        for val in (
+            args.char_size,
+            args.density,
+            args.contrast,
+            args.brightness,
+            args.gamma,
+            args.edge_boost,
+            args.scanlines,
+            args.scanline_intensity,
+            args.render_quality,
+        )
+    )
+
+
+def _apply_video_profile(cfg: dict[str, Any], video_path: str) -> None:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import video_profiles
+
+        prof = video_profiles.get_or_create_profile(video_path)
+        if prof.get("valid") and isinstance(prof.get("activeProfile"), dict):
+            for pk, pv in prof["activeProfile"].items():
+                cfg[pk] = pv
+    except Exception as exc:
+        print(f"Warning: could not apply automatic profile for {video_path}: {exc}", file=sys.stderr)
+
+
+def notify_live_host_config(cfg: dict[str, Any]) -> bool:
+    """Push updated config to a running org.ascii.luffy.Control D-Bus host if registered."""
+    if not cfg:
+        return False
+    env = ensure_dbus_env()
+    payload = json.dumps(cfg)
+    proc = subprocess.run(
+        [
+            "qdbus6",
+            "org.ascii.luffy.Control",
+            "/Control",
+            "org.ascii.luffy.Control.applyWallpaperConfig",
+            payload,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def cmd_activate(args: argparse.Namespace) -> int:
     desktops = query_live_desktops()
     if not desktops:
@@ -448,32 +543,36 @@ def cmd_activate(args: argparse.Namespace) -> int:
         cfg["VideoPath"] = "" if args.video_path == "" else validate_video_file(args.video_path)
         # Apply saved manual profile or deterministic auto profile for this video
         # unless explicit visual overrides were passed on the command line.
-        if cfg["VideoPath"]:
-            explicit_visual = any(
-                val is not None
-                for val in (
-                    args.char_size,
-                    args.density,
-                    args.contrast,
-                    args.brightness,
-                    args.gamma,
-                    args.edge_boost,
-                    args.scanlines,
-                    args.scanline_intensity,
-                    args.render_quality,
+        if cfg["VideoPath"] and not _has_explicit_visual_override(args):
+            _apply_video_profile(cfg, cfg["VideoPath"])
+    elif args.restart:
+        cfg["VideoPath"] = validate_video_file(str(DEFAULT_VIDEO_PATH))
+        if not _has_explicit_visual_override(args):
+            _apply_video_profile(cfg, cfg["VideoPath"])
+    else:
+        shared_cfg = load_shared_config()
+        saved_video = str(shared_cfg.get("VideoPath") or "").strip()
+        if saved_video:
+            cfg["VideoPath"] = validate_video_file(saved_video)
+            for key in SHARED_PLASMA_CONFIG_KEYS:
+                if key in shared_cfg:
+                    cfg[key] = shared_cfg[key]
+            has_saved_visual = any(
+                k in shared_cfg
+                for k in (
+                    "CharSize",
+                    "Density",
+                    "Contrast",
+                    "Brightness",
+                    "Gamma",
+                    "EdgeBoost",
+                    "Scanlines",
+                    "ScanlineIntensity",
+                    "RenderQuality",
                 )
             )
-            if not explicit_visual:
-                try:
-                    sys.path.insert(0, str(Path(__file__).resolve().parent))
-                    import video_profiles
-
-                    prof = video_profiles.get_or_create_profile(cfg["VideoPath"])
-                    if prof.get("valid") and isinstance(prof.get("activeProfile"), dict):
-                        for pk, pv in prof["activeProfile"].items():
-                            cfg[pk] = pv
-                except Exception as exc:
-                    print(f"Warning: could not apply automatic profile for {cfg['VideoPath']}: {exc}", file=sys.stderr)
+            if not has_saved_visual and not _has_explicit_visual_override(args):
+                _apply_video_profile(cfg, cfg["VideoPath"])
     if args.char_size is not None:
         cfg["CharSize"] = int(args.char_size)
     if args.density is not None:
@@ -507,21 +606,33 @@ def cmd_activate(args: argparse.Namespace) -> int:
     if args.muted is not None:
         cfg["Muted"] = bool(args.muted)
     cfg["Paused"] = False
+    cfg["ApplyReason"] = "startup"
+    cfg["ApplySeq"] = int(time.time()) % 1000000000
+
+    if args.restart and any(d.get("wallpaperPlugin") == PLUGIN_ID for d in desktops):
+        teardown_lines = [
+            "var ds = desktops();",
+            "for (var i = 0; i < ds.length; i++) {",
+            "    var d = ds[i];",
+            f'    if (d.wallpaperPlugin === {js_val(PLUGIN_ID)}) {{ d.wallpaperPlugin = "org.kde.color"; }}',
+            "}",
+        ]
+        run_plasma_script("\n".join(teardown_lines))
+        time.sleep(0.25)
 
     lines = [
         "var ds = desktops();",
         "for (var i = 0; i < ds.length; i++) {",
         "    var d = ds[i];",
+        f"    d.wallpaperPlugin = {js_val(PLUGIN_ID)};",
+        f'    d.currentConfigGroup = ["Wallpaper", {js_val(PLUGIN_ID)}, "General"];',
     ]
-    if args.restart:
-        lines.append(f'    if (d.wallpaperPlugin === {js_val(PLUGIN_ID)}) {{ d.wallpaperPlugin = "org.kde.color"; }}')
-    lines.append(f"    d.wallpaperPlugin = {js_val(PLUGIN_ID)};")
-    lines.append(f'    d.currentConfigGroup = ["Wallpaper", {js_val(PLUGIN_ID)}, "General"];')
     for k, v in cfg.items():
         lines.append(f"    d.writeConfig({js_val(k)}, {js_val(v)});")
     lines.append("}")
     run_plasma_script("\n".join(lines))
     sync_shared_config(cfg)
+    notify_live_host_config(cfg)
 
     # Verify activation across all desktop screens
     after = query_live_desktops()

@@ -1,15 +1,21 @@
 #include "AsciiBridge.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusError>
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusReply>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <algorithm>
@@ -26,6 +32,7 @@ AsciiBridge::AsciiBridge(QObject *parent)
     , m_configStore(this)
 {
     connect(&m_configStore, &ConfigStore::configFileChanged, this, &AsciiBridge::configChanged);
+    loadAutostartPrefFast();
     if (QCoreApplication *app = QCoreApplication::instance()) {
         connect(app, &QCoreApplication::aboutToQuit, this, &AsciiBridge::cleanupDbus);
     }
@@ -33,6 +40,12 @@ AsciiBridge::AsciiBridge(QObject *parent)
 
 AsciiBridge::~AsciiBridge()
 {
+    for (QProcess *proc : findChildren<QProcess *>()) {
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(500);
+        }
+    }
     cleanupDbus();
 }
 
@@ -400,6 +413,23 @@ void AsciiBridge::setLoopPlayback(bool loop)
     }
 }
 
+void AsciiBridge::applyWallpaperConfig(const QString &jsonPayload)
+{
+    if (!m_isHost) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonPayload.toUtf8());
+    if (!doc.isObject()) {
+        return;
+    }
+    const QVariantMap map = doc.object().toVariantMap();
+    std::fprintf(stderr, "[AsciiBridge] Host received D-Bus applyWallpaperConfig: VideoPath=%s ApplyReason=%s ApplySeq=%d\n",
+                 qPrintable(map.value(QStringLiteral("VideoPath")).toString()),
+                 qPrintable(map.value(QStringLiteral("ApplyReason")).toString()),
+                 map.value(QStringLiteral("ApplySeq")).toInt());
+    emit applyWallpaperConfigRequested(map);
+}
+
 bool AsciiBridge::applyPlasmaConfig(const QVariantMap &values)
 {
     m_configStore.save(values);
@@ -469,8 +499,13 @@ QVariantMap AsciiBridge::readPlasmaConfig()
         }
     }
 
+    const QVariantMap stored = m_configStore.load();
     if (out.isEmpty()) {
-        return m_configStore.load();
+        return stored;
+    }
+    if (out.value(QStringLiteral("VideoPath")).toString().trimmed().isEmpty()
+        && !stored.value(QStringLiteral("VideoPath")).toString().trimmed().isEmpty()) {
+        out.insert(QStringLiteral("VideoPath"), stored.value(QStringLiteral("VideoPath")));
     }
     return out;
 }
@@ -494,5 +529,194 @@ bool AsciiBridge::applyConfig(const QVariantMap &values)
 {
     const bool saved = m_configStore.save(values);
     const bool plasmaOk = applyPlasmaConfig(values);
-    return saved || plasmaOk;
+
+    const QString jsonStr = QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(values)).toJson(QJsonDocument::Compact));
+    bool dbusOk = false;
+    if (m_isHost && m_dbusRegistered) {
+        emit applyWallpaperConfigRequested(values);
+        dbusOk = true;
+    } else {
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected()) {
+            if (QDBusConnectionInterface *iface = bus.interface();
+                iface && iface->isServiceRegistered(QString::fromLatin1(kServiceName))) {
+                QDBusMessage msg = QDBusMessage::createMethodCall(
+                    QString::fromLatin1(kServiceName),
+                    QString::fromLatin1(kObjectPath),
+                    QString::fromLatin1(kInterfaceName),
+                    QStringLiteral("applyWallpaperConfig")
+                );
+                msg.setArguments({jsonStr});
+                QDBusMessage reply = bus.call(msg, QDBus::Block, 1000);
+                dbusOk = (reply.type() != QDBusMessage::ErrorMessage);
+            }
+        }
+    }
+
+    std::fprintf(stderr,
+                 "[AsciiBridge] applyConfig: VideoPath=%s ApplyReason=%s ApplySeq=%d saved=%d plasmaOk=%d dbusOk=%d\n",
+                 qPrintable(values.value(QStringLiteral("VideoPath")).toString()),
+                 qPrintable(values.value(QStringLiteral("ApplyReason")).toString()),
+                 values.value(QStringLiteral("ApplySeq")).toInt(),
+                 saved ? 1 : 0, plasmaOk ? 1 : 0, dbusOk ? 1 : 0);
+
+    if (values.value(QStringLiteral("ApplyReason")).toString() == QLatin1String("manual")) {
+        return saved && (plasmaOk || dbusOk);
+    }
+    return saved || plasmaOk || dbusOk;
+}
+
+int AsciiBridge::nextApplySeq()
+{
+    const int now = static_cast<int>(QDateTime::currentSecsSinceEpoch() % 1000000000LL);
+    if (now > m_applySeqCounter) {
+        m_applySeqCounter = now;
+    } else {
+        ++m_applySeqCounter;
+    }
+    return m_applySeqCounter;
+}
+
+void AsciiBridge::loadAutostartPrefFast()
+{
+    QString stateRoot = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    if (stateRoot.isEmpty()) {
+        stateRoot = QDir::homePath() + QStringLiteral("/.local/state");
+    }
+    const QString prefPath = stateRoot + QStringLiteral("/ascii-wallpaper/autostart.json");
+    QFile f(prefPath);
+    if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        if (obj.contains(QStringLiteral("enabled")) && obj.value(QStringLiteral("enabled")).isBool()) {
+            m_autostartEnabled = obj.value(QStringLiteral("enabled")).toBool();
+        }
+    }
+}
+
+QString AsciiBridge::resolveWallpaperCtlScript() const
+{
+    QStringList candidates;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        candidates << QDir(appDir).filePath(QStringLiteral("../scripts/wallpaper_ctl.py"));
+        candidates << QDir(appDir).filePath(QStringLiteral("../../scripts/wallpaper_ctl.py"));
+    }
+    const QString cliLink = QDir::homePath() + QStringLiteral("/.local/bin/ascii-wallpaper");
+    const QFileInfo cliInfo(cliLink);
+    if (cliInfo.exists()) {
+        const QString resolved = cliInfo.canonicalFilePath();
+        if (!resolved.isEmpty()) {
+            candidates << QFileInfo(resolved).dir().filePath(QStringLiteral("wallpaper_ctl.py"));
+        }
+    }
+    candidates << QDir::homePath() + QStringLiteral("/Projects/ASCII-Wallpaper/scripts/wallpaper_ctl.py");
+
+    for (const QString &cand : candidates) {
+        const QFileInfo fi(cand);
+        if (fi.exists() && fi.isFile()) {
+            return fi.canonicalFilePath();
+        }
+    }
+    return QString();
+}
+
+void AsciiBridge::refreshAutostartStatus()
+{
+    if (m_autostartBusy) {
+        return;
+    }
+    const QString script = resolveWallpaperCtlScript();
+    if (script.isEmpty()) {
+        loadAutostartPrefFast();
+        emit autostartStateChanged();
+        return;
+    }
+
+    auto *proc = new QProcess(this);
+    m_autostartBusy = true;
+    emit autostartStateChanged();
+
+    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus status) {
+        const QByteArray out = proc->readAllStandardOutput();
+        const QByteArray err = proc->readAllStandardError();
+        proc->deleteLater();
+        m_autostartBusy = false;
+
+        if (status == QProcess::NormalExit && exitCode == 0) {
+            const QJsonDocument doc = QJsonDocument::fromJson(out);
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                m_autostartEnabled = obj.value(QStringLiteral("autostart_enabled")).toBool(m_autostartEnabled);
+                m_autostartNote = obj.value(QStringLiteral("next_login_wallpaper")).toString();
+            }
+        } else {
+            loadAutostartPrefFast();
+            if (!err.trimmed().isEmpty()) {
+                m_autostartNote = QString::fromUtf8(err.trimmed());
+            }
+        }
+        emit autostartStateChanged();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        proc->deleteLater();
+        m_autostartBusy = false;
+        loadAutostartPrefFast();
+        emit autostartStateChanged();
+    });
+
+    proc->start(QStringLiteral("python3"), {script, QStringLiteral("autostart"), QStringLiteral("status"), QStringLiteral("--json")});
+}
+
+void AsciiBridge::setAutostartEnabled(bool enabled)
+{
+    if (m_autostartBusy) {
+        return;
+    }
+    const QString script = resolveWallpaperCtlScript();
+    if (script.isEmpty()) {
+        m_autostartNote = QStringLiteral("wallpaper_ctl.py not found");
+        emit autostartStateChanged();
+        return;
+    }
+
+    auto *proc = new QProcess(this);
+    m_autostartBusy = true;
+    m_autostartNote.clear();
+    emit autostartStateChanged();
+
+    const QString action = enabled ? QStringLiteral("enable") : QStringLiteral("disable");
+    connect(proc, &QProcess::finished, this, [this, proc, enabled](int exitCode, QProcess::ExitStatus status) {
+        const QByteArray out = proc->readAllStandardOutput();
+        const QByteArray err = proc->readAllStandardError();
+        proc->deleteLater();
+        m_autostartBusy = false;
+
+        if (status == QProcess::NormalExit && exitCode == 0) {
+            m_autostartEnabled = enabled;
+            const QString msg = QString::fromUtf8(out.trimmed());
+            m_autostartNote = msg.isEmpty()
+                ? (enabled ? QStringLiteral("Autostart enabled") : QStringLiteral("Autostart disabled"))
+                : msg.section(QLatin1Char('\n'), 0, 0);
+        } else {
+            const QString errMsg = QString::fromUtf8(err.trimmed());
+            m_autostartNote = errMsg.isEmpty()
+                ? QStringLiteral("Failed to update autostart")
+                : errMsg.section(QLatin1Char('\n'), 0, 0);
+            loadAutostartPrefFast();
+        }
+        emit autostartStateChanged();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        proc->deleteLater();
+        m_autostartBusy = false;
+        m_autostartNote = QStringLiteral("Failed to launch autostart helper");
+        loadAutostartPrefFast();
+        emit autostartStateChanged();
+    });
+
+    proc->start(QStringLiteral("python3"), {script, QStringLiteral("autostart"), action});
 }
