@@ -401,7 +401,7 @@ class TestHostVideoResolutionAndErrors(unittest.TestCase):
             root = Path(tmp)
             mikasa = root / "mikasa.mp4"
             luffy = root / "luffy.mp4"
-            for color_name, out_path in (("red", mikasa), ("blue", luffy)):
+            for color_name, duration_s, out_path in (("red", "2.0", mikasa), ("blue", "3.0", luffy)):
                 subprocess.run(
                     [
                         "ffmpeg",
@@ -409,7 +409,7 @@ class TestHostVideoResolutionAndErrors(unittest.TestCase):
                         "-f",
                         "lavfi",
                         "-i",
-                        f"color=c={color_name}:s=320x180:d=2.0",
+                        f"color=c={color_name}:s=320x180:d={duration_s}",
                         "-c:v",
                         "libx264",
                         str(out_path),
@@ -442,46 +442,87 @@ host = subprocess.Popen(
     stderr=subprocess.PIPE,
     text=True,
 )
+stdout_lines = []
 stderr_lines = []
-stderr_lock = threading.Lock()
-def _drain_stderr():
-    assert host.stderr is not None
-    for line in host.stderr:
-        with stderr_lock:
-            stderr_lines.append(line)
-reader = threading.Thread(target=_drain_stderr, daemon=True)
-reader.start()
+io_lock = threading.Lock()
 
-def _has_stderr(needle):
-    with stderr_lock:
-        return any(needle in line for line in stderr_lines)
+def _drain(stream, bucket):
+    assert stream is not None
+    for line in stream:
+        with io_lock:
+            bucket.append(line)
+
+t_out = threading.Thread(target=_drain, args=(host.stdout, stdout_lines), daemon=True)
+t_err = threading.Thread(target=_drain, args=(host.stderr, stderr_lines), daemon=True)
+t_out.start()
+t_err.start()
+
+def _qdbus_prop(prop):
+    return subprocess.run(
+        ["qdbus6", "org.ascii.wallpaper.Control", "/Control", f"org.ascii.wallpaper.Control.{{prop}}"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+def _snapshot_diagnostics(last_dbus):
+    rc = host.poll()
+    state = "running" if rc is None else f"exited({{rc}})"
+    with io_lock:
+        out_txt = "".join(stdout_lines)
+        err_txt = "".join(stderr_lines)
+    return (
+        f"host_state={{state}}\\n"
+        f"dbus={{json.dumps(last_dbus)}}\\n"
+        f"--- host stdout ---\\n{{out_txt}}"
+        f"--- host stderr ---\\n{{err_txt}}"
+    )
+
+def _wait_for_pipeline(expected_name, min_dur_ms, max_dur_ms):
+    last_dbus = {{}}
+    for _ in range(100):
+        if host.poll() is not None:
+            break
+        vp = _qdbus_prop("videoPath")
+        pl = _qdbus_prop("playing")
+        dur = _qdbus_prop("durationMs")
+        err = _qdbus_prop("errorText")
+        last_dbus = {{
+            "videoPath": (vp.returncode, vp.stdout.strip(), vp.stderr.strip()),
+            "playing": (pl.returncode, pl.stdout.strip(), pl.stderr.strip()),
+            "durationMs": (dur.returncode, dur.stdout.strip(), dur.stderr.strip()),
+            "errorText": (err.returncode, err.stdout.strip(), err.stderr.strip()),
+        }}
+        if vp.returncode == 0 and pl.returncode == 0 and dur.returncode == 0:
+            dur_val = int(dur.stdout.strip()) if dur.stdout.strip().isdigit() else -1
+            if (
+                expected_name in vp.stdout
+                and pl.stdout.strip().lower() == "true"
+                and min_dur_ms <= dur_val <= max_dur_ms
+            ):
+                return last_dbus
+        time.sleep(0.1)
+    raise RuntimeError(
+        f"Timed out waiting for MediaPlayer pipeline {{expected_name}}:\\n"
+        + _snapshot_diagnostics(last_dbus)
+    )
 
 try:
-    # Wait for org.ascii.wallpaper.Control AND initial MediaPlayer pipeline for mikasa.mp4
-    ready = False
-    for _ in range(100):
-        r = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.videoPath"], env=env, capture_output=True, text=True)
-        if r.returncode == 0 and "mikasa.mp4" in r.stdout and _has_stderr("url=file://" + {str(mikasa)!r}):
-            ready = True
-            break
-        time.sleep(0.1)
-    if not ready:
-        raise RuntimeError("Host never became ready with initial MediaPlayer pipeline for mikasa.mp4")
+    # Wait for org.ascii.wallpaper.Control and active MediaPlayer playback of mikasa.mp4 (~2000ms)
+    _wait_for_pipeline("mikasa.mp4", 1500, 2500)
 
     payload = json.dumps({{"VideoPath": {str(luffy)!r}, "ApplyReason": "startup", "ApplySeq": 2, "Paused": False}})
-    r2 = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.applyWallpaperConfig", payload], env=env, capture_output=True, text=True)
+    r2 = subprocess.run(
+        ["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.applyWallpaperConfig", payload],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
     if r2.returncode != 0:
         raise RuntimeError(f"qdbus6 applyWallpaperConfig failed: {{r2.stderr}}")
 
-    switched = False
-    for _ in range(100):
-        r3 = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.videoPath"], env=env, capture_output=True, text=True)
-        if r3.returncode == 0 and "luffy.mp4" in r3.stdout and _has_stderr("url=file://" + {str(luffy)!r}):
-            switched = True
-            break
-        time.sleep(0.1)
-    if not switched:
-        raise RuntimeError("Running host did not switch MediaPlayer pipeline to luffy.mp4")
+    # Verify running MediaPlayer pipeline switches to luffy.mp4 (~3000ms)
+    _wait_for_pipeline("luffy.mp4", 2500, 3500)
 finally:
     host.terminate()
     try:
@@ -489,8 +530,10 @@ finally:
     except subprocess.TimeoutExpired:
         host.kill()
         host.wait()
-    reader.join(timeout=2)
-with stderr_lock:
+    t_out.join(timeout=2)
+    t_err.join(timeout=2)
+with io_lock:
+    sys.stdout.write("".join(stdout_lines))
     sys.stderr.write("".join(stderr_lines))
 """,
                 encoding="utf-8",
@@ -514,9 +557,7 @@ with stderr_lock:
                 text=True,
                 check=False,
             )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn(f"url=file://{mikasa}", proc.stderr)
-            self.assertIn(f"url=file://{luffy}", proc.stderr)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
     @unittest.skipUnless(
