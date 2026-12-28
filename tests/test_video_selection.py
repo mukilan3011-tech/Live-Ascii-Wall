@@ -418,14 +418,22 @@ class TestHostVideoResolutionAndErrors(unittest.TestCase):
                     capture_output=True,
                 )
 
-            cfg_dir = root / "xdg_cfg" / "ascii-wallpaper"
-            cfg_dir.mkdir(parents=True)
+            home_dir = root / "home"
+            cfg_dir = home_dir / ".config" / "ascii-wallpaper"
+            data_dir = home_dir / ".local" / "share" / "ascii-wallpaper"
+            state_dir = home_dir / ".local" / "state" / "ascii-wallpaper"
+            cache_dir = home_dir / ".cache" / "ascii-wallpaper"
+            runtime_dir = root / "runtime"
+            for d in (cfg_dir, data_dir, state_dir, cache_dir, runtime_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            runtime_dir.chmod(0o700)
+
             cfg_file = cfg_dir / "config.json"
             cfg_file.write_text(json.dumps({"VideoPath": str(mikasa)}), encoding="utf-8")
 
             driver = root / "driver.py"
             driver.write_text(
-                f"""import json, os, subprocess, sys, time
+                f"""import json, os, subprocess, sys, threading, time
 env = os.environ.copy()
 host = subprocess.Popen(
     [{str(BUILD_HOST_BIN)!r}, "--backend", "window"],
@@ -434,17 +442,31 @@ host = subprocess.Popen(
     stderr=subprocess.PIPE,
     text=True,
 )
+stderr_lines = []
+stderr_lock = threading.Lock()
+def _drain_stderr():
+    assert host.stderr is not None
+    for line in host.stderr:
+        with stderr_lock:
+            stderr_lines.append(line)
+reader = threading.Thread(target=_drain_stderr, daemon=True)
+reader.start()
+
+def _has_stderr(needle):
+    with stderr_lock:
+        return any(needle in line for line in stderr_lines)
+
 try:
-    # Wait for org.ascii.wallpaper.Control to register and Mikasa to start
+    # Wait for org.ascii.wallpaper.Control AND initial MediaPlayer pipeline for mikasa.mp4
     ready = False
-    for _ in range(40):
+    for _ in range(100):
         r = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.videoPath"], env=env, capture_output=True, text=True)
-        if r.returncode == 0 and "mikasa.mp4" in r.stdout:
+        if r.returncode == 0 and "mikasa.mp4" in r.stdout and _has_stderr("url=file://" + {str(mikasa)!r}):
             ready = True
             break
         time.sleep(0.1)
     if not ready:
-        raise RuntimeError("Host never became ready with mikasa.mp4")
+        raise RuntimeError("Host never became ready with initial MediaPlayer pipeline for mikasa.mp4")
 
     payload = json.dumps({{"VideoPath": {str(luffy)!r}, "ApplyReason": "startup", "ApplySeq": 2, "Paused": False}})
     r2 = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.applyWallpaperConfig", payload], env=env, capture_output=True, text=True)
@@ -452,30 +474,38 @@ try:
         raise RuntimeError(f"qdbus6 applyWallpaperConfig failed: {{r2.stderr}}")
 
     switched = False
-    for _ in range(40):
+    for _ in range(100):
         r3 = subprocess.run(["qdbus6", "org.ascii.wallpaper.Control", "/Control", "org.ascii.wallpaper.Control.videoPath"], env=env, capture_output=True, text=True)
-        if r3.returncode == 0 and "luffy.mp4" in r3.stdout:
+        if r3.returncode == 0 and "luffy.mp4" in r3.stdout and _has_stderr("url=file://" + {str(luffy)!r}):
             switched = True
             break
         time.sleep(0.1)
     if not switched:
-        raise RuntimeError("Running host did not switch to luffy.mp4")
+        raise RuntimeError("Running host did not switch MediaPlayer pipeline to luffy.mp4")
 finally:
     host.terminate()
     try:
-        out, err = host.communicate(timeout=5)
+        host.wait(timeout=5)
     except subprocess.TimeoutExpired:
         host.kill()
-        out, err = host.communicate()
-sys.stderr.write(err)
+        host.wait()
+    reader.join(timeout=2)
+with stderr_lock:
+    sys.stderr.write("".join(stderr_lines))
 """,
                 encoding="utf-8",
             )
 
             env = {
                 **os.environ,
-                "XDG_CONFIG_HOME": str(root / "xdg_cfg"),
+                "HOME": str(home_dir),
+                "XDG_CONFIG_HOME": str(home_dir / ".config"),
+                "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
+                "XDG_STATE_HOME": str(home_dir / ".local" / "state"),
+                "XDG_CACHE_HOME": str(home_dir / ".cache"),
+                "XDG_RUNTIME_DIR": str(runtime_dir),
                 "QT_QPA_PLATFORM": "offscreen",
+                "LIBGL_ALWAYS_SOFTWARE": "1",
             }
             proc = subprocess.run(
                 ["dbus-run-session", "--", sys.executable, str(driver)],

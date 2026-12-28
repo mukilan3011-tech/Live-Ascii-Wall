@@ -23,41 +23,110 @@ jobs:
             qt6-multimedia qt6-multimedia-ffmpeg qt6-tools \
             mesa python python-pytest dbus libx11 libxext
 
+      - name: Create unprivileged CI user and prepare workspace
+        run: |
+          if ! id -u ascii-ci >/dev/null 2>&1; then
+            useradd -m -s /bin/bash ascii-ci
+          fi
+          mkdir -p \
+            /home/ascii-ci/.config \
+            /home/ascii-ci/.local/share \
+            /home/ascii-ci/.local/state \
+            /home/ascii-ci/.cache \
+            /tmp/ascii-ci-runtime
+          chmod 700 /tmp/ascii-ci-runtime
+          chown -R ascii-ci:ascii-ci /home/ascii-ci /tmp/ascii-ci-runtime "$GITHUB_WORKSPACE"
+
       - name: Shell syntax checks
-        run: bash -n scripts/ascii-wallpaper scripts/install.sh scripts/uninstall.sh scripts/run.sh
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+        run: runuser -u ascii-ci -- bash -n scripts/ascii-wallpaper scripts/install.sh scripts/uninstall.sh scripts/run.sh
 
       - name: Python bytecode check
-        run: python -m compileall -q scripts tests
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+        run: runuser -u ascii-ci -- python -m compileall -q scripts tests
 
       - name: Configure CMake (Release)
-        run: cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+        run: runuser -u ascii-ci -- cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build Release targets
-        run: cmake --build build --parallel
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+        run: runuser -u ascii-ci -- cmake --build build --parallel
 
       - name: Run CTest suite (offscreen)
         env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
           QT_QPA_PLATFORM: offscreen
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: ctest --test-dir build --output-on-failure
+        run: runuser -u ascii-ci -- ctest --test-dir build --output-on-failure
 
       - name: Run D-Bus bridge test
-        run: dbus-run-session -- ./build/ascii-dbus-test
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+        run: runuser -u ascii-ci -- dbus-run-session -- ./build/ascii-dbus-test
 
       - name: Run ASCII render check
         env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
           QT_QPA_PLATFORM: offscreen
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: ./build/ascii-render-check
+        run: runuser -u ascii-ci -- ./build/ascii-render-check
 
       - name: Run SettingsWindow QML load check
         env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
           QT_QPA_PLATFORM: offscreen
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           set +e
-          QML_IMPORT_PATH="$PWD/build/qml" QML2_IMPORT_PATH="$PWD/build/qml" \
-            timeout 2 dbus-run-session -- /usr/lib/qt6/bin/qml wallpaper/contents/ui/SettingsWindow.qml
+          runuser -u ascii-ci -- bash -c '
+            QML_IMPORT_PATH="$PWD/build/qml" QML2_IMPORT_PATH="$PWD/build/qml" \
+              timeout 2 dbus-run-session -- /usr/lib/qt6/bin/qml wallpaper/contents/ui/SettingsWindow.qml
+          '
           rc=$?
           set -e
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
@@ -65,4 +134,13 @@ jobs:
           fi
 
       - name: Run Python test suite
-        run: python -m pytest -q
+        env:
+          HOME: /home/ascii-ci
+          XDG_CONFIG_HOME: /home/ascii-ci/.config
+          XDG_DATA_HOME: /home/ascii-ci/.local/share
+          XDG_STATE_HOME: /home/ascii-ci/.local/state
+          XDG_CACHE_HOME: /home/ascii-ci/.cache
+          XDG_RUNTIME_DIR: /tmp/ascii-ci-runtime
+          QT_QPA_PLATFORM: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: runuser -u ascii-ci -- python -m pytest -q
