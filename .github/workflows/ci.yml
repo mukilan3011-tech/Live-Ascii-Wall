@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  arch-linux-ci:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Arch Linux build, Qt6, Multimedia, and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git cmake ninja gcc pkgconf ffmpeg \
+            qt6-base qt6-declarative qt6-shadertools \
+            qt6-multimedia qt6-multimedia-ffmpeg qt6-tools \
+            mesa python python-pytest dbus libx11 libxext
+
+      - name: Shell syntax checks
+        run: bash -n scripts/ascii-wallpaper scripts/install.sh scripts/uninstall.sh scripts/run.sh
+
+      - name: Python bytecode check
+        run: python -m compileall -q scripts tests
+
+      - name: Configure CMake (Release)
+        run: cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Release targets
+        run: cmake --build build --parallel
+
+      - name: Run CTest suite (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run D-Bus bridge test
+        run: dbus-run-session -- ./build/ascii-dbus-test
+
+      - name: Run ASCII render check
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: ./build/ascii-render-check
+
+      - name: Run SettingsWindow QML load check
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set +e
+          QML_IMPORT_PATH="$PWD/build/qml" QML2_IMPORT_PATH="$PWD/build/qml" \
+            timeout 2 dbus-run-session -- /usr/lib/qt6/bin/qml wallpaper/contents/ui/SettingsWindow.qml
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+            exit "$rc"
+          fi
+
+      - name: Run Python test suite
+        run: python -m pytest -q

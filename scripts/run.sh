@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-PLUGIN_ID="org.ascii.luffy"
+PLUGIN_ID="org.ascii.wallpaper"
 STATE_FILE="${HOME}/.local/state/ascii-wallpaper/previous-wallpaper.json"
-VIDEO_PATH="$PROJECT_DIR/assets/luffy-h264.mp4"
+VIDEO_PATH="$PROJECT_DIR/assets/Samurai_ascii.mp4"
 SETTINGS_QML="${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/contents/ui/SettingsWindow.qml"
 
 fail() { printf '[run] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -18,7 +18,7 @@ if ! kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; 
     fail "Wallpaper plugin '$PLUGIN_ID' is not installed. Run ./scripts/install.sh first."
 fi
 
-[[ -f "${HOME}/.local/lib/qt6/qml/org/ascii/luffy/libasciiluffypluginplugin.so" ]] || \
+[[ -f "${HOME}/.local/lib/qt6/qml/org/ascii/wallpaper/libasciiwallpaperpluginplugin.so" ]] || \
     fail "QML plugin not installed. Run ./scripts/install.sh first."
 
 if [[ "${1:-}" == "--settings" || "${1:-}" == "--gui" ]]; then

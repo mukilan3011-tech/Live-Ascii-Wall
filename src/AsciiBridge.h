@@ -19,7 +19,7 @@ class QTimer;
 class AsciiBridge : public QObject
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.ascii.luffy.Control")
+    Q_CLASSINFO("D-Bus Interface", "org.ascii.wallpaper.Control")
     QML_ELEMENT
     QML_SINGLETON
 
@@ -40,6 +40,9 @@ class AsciiBridge : public QObject
     Q_PROPERTY(QString dbusError READ dbusError NOTIFY dbusStateChanged)
     Q_PROPERTY(QString configFilePath READ configFilePath CONSTANT)
     Q_PROPERTY(QVariantMap sharedConfig READ loadConfig NOTIFY configChanged)
+    Q_PROPERTY(bool autostartEnabled READ autostartEnabled NOTIFY autostartStateChanged)
+    Q_PROPERTY(bool autostartBusy READ autostartBusy NOTIFY autostartStateChanged)
+    Q_PROPERTY(QString autostartNote READ autostartNote NOTIFY autostartStateChanged)
 
 public:
     explicit AsciiBridge(QObject *parent = nullptr);
@@ -60,6 +63,9 @@ public:
     bool isHost() const { return m_isHost; }
     bool dbusRegistered() const { return m_dbusRegistered; }
     QString dbusError() const { return m_dbusError; }
+    bool autostartEnabled() const { return m_autostartEnabled; }
+    bool autostartBusy() const { return m_autostartBusy; }
+    QString autostartNote() const { return m_autostartNote; }
 
     // Explicit host/client lifecycle management
     Q_INVOKABLE bool registerHost(bool isHost);
@@ -82,6 +88,10 @@ public:
     Q_INVOKABLE QVariantMap loadConfig() const;
     Q_INVOKABLE bool saveConfig(const QVariantMap &values);
     Q_INVOKABLE bool applyConfig(const QVariantMap &values);
+    Q_INVOKABLE int nextApplySeq();
+    Q_INVOKABLE void refreshAutostartStatus();
+    Q_INVOKABLE void setAutostartEnabled(bool enabled);
+    Q_INVOKABLE void setPlasmaServiceNameForTesting(const QString &serviceName);
 
 public slots:
     // Called by UI controls (config.qml / SettingsWindow.qml) and DBus to control live wallpaper
@@ -93,12 +103,14 @@ public slots:
     void setVolume(double volume);
     void setMuted(bool muted);
     void setLoopPlayback(bool loop);
+    void applyWallpaperConfig(const QString &jsonPayload);
 
 signals:
     void stateChanged();
     void positionChanged();
     void configChanged();
     void dbusStateChanged();
+    void autostartStateChanged();
 
     // Commands consumed by active wallpaper host
     void playRequested();
@@ -109,12 +121,15 @@ signals:
     void volumeRequested(double volume);
     void mutedRequested(bool muted);
     void loopRequested(bool loop);
+    void applyWallpaperConfigRequested(const QVariantMap &values);
 
 private:
     void cleanupDbus();
     void sendDbusCommand(const QString &method, const QVariantList &args = {});
     void pollDbusState();
     void setDbusError(const QString &err);
+    QString resolveWallpaperCtlScript() const;
+    void loadAutostartPrefFast();
 
     bool m_isHost = false;
     bool m_dbusObjectRegistered = false;
@@ -135,5 +150,10 @@ private:
     int m_videoWidth = 0;
     int m_videoHeight = 0;
     QString m_errorText;
+    bool m_autostartEnabled = false;
+    bool m_autostartBusy = false;
+    QString m_autostartNote;
+    int m_applySeqCounter = 0;
+    QString m_plasmaServiceName = QStringLiteral("org.kde.plasmashell");
     ConfigStore m_configStore;
 };

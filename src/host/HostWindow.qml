@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Window
-import org.ascii.luffy 1.0
+import org.ascii.wallpaper 1.0
 
 Window {
     id: win
@@ -35,6 +35,7 @@ Window {
         anchors.fill: parent
         bridgeHost: !Boolean(win.hostOptions.clientMode)
         syncBridgeConfig: !win.hostOptions.overrideVideoPath || win.hostOptions.overrideVideoPath.length === 0
+        transitionsAllowed: !Boolean(win.hostOptions.clientMode)
         devicePixelRatioOverride: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1.0
 
         onActiveErrorTextChanged: {

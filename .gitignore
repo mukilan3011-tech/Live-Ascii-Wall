@@ -30,3 +30,6 @@ Thumbs.db
 
 # Backup files
 *.bak
+
+# Local-only large/unredistributable default video asset
+assets/Samurai_ascii.mp4

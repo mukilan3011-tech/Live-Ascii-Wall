@@ -42,7 +42,7 @@
 
 namespace {
 
-constexpr auto kControlService = "org.ascii.luffy.Control";
+constexpr auto kControlService = "org.ascii.wallpaper.Control";
 constexpr auto kPlasmaService = "org.kde.plasmashell";
 
 int g_sigFd[2] = {-1, -1};
@@ -102,12 +102,12 @@ QString resolveInitialVideoPath(const QString &cliVideo, const ConfigStore &conf
         return cfgPath;
     }
     const QString dataPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-        + QStringLiteral("/ascii-wallpaper/luffy-h264.mp4");
+        + QStringLiteral("/ascii-wallpaper/Samurai_ascii.mp4");
     if (QFileInfo::exists(dataPath)) {
         return dataPath;
     }
     const QString localBuildFallback = QCoreApplication::applicationDirPath()
-        + QStringLiteral("/../assets/luffy-h264.mp4");
+        + QStringLiteral("/../assets/Samurai_ascii.mp4");
     if (QFileInfo::exists(localBuildFallback)) {
         return QFileInfo(localBuildFallback).canonicalFilePath();
     }
@@ -543,18 +543,18 @@ int main(int argc, char **argv)
     QQmlApplicationEngine engine;
     const QString appDirQml = QCoreApplication::applicationDirPath() + QStringLiteral("/qml");
     const QString userQml = QDir::homePath() + QStringLiteral("/.local/lib/qt6/qml");
-    if (QFileInfo(appDirQml).isDir()) {
-        engine.addImportPath(appDirQml);
-    }
     if (QFileInfo(userQml).isDir()) {
         engine.addImportPath(userQml);
+    }
+    if (QFileInfo(appDirQml).isDir()) {
+        engine.addImportPath(appDirQml);
     }
 
     const QStringList importPaths = engine.importPathList();
     QString asciiModulePath;
-    if (!hasQmlModule(importPaths, QStringLiteral("org/ascii/luffy/qmldir"), &asciiModulePath)) {
+    if (!hasQmlModule(importPaths, QStringLiteral("org/ascii/wallpaper/qmldir"), &asciiModulePath)) {
         std::fprintf(stderr,
-                     "[ascii-wallpaper-host] ERROR: Required QML module 'org.ascii.luffy' was not found.\n"
+                     "[ascii-wallpaper-host] ERROR: Required QML module 'org.ascii.wallpaper' was not found.\n"
                      "Searched import paths:\n  %s\n"
                      "Build and install the project with ./scripts/install.sh or cmake --install build.\n",
                      qPrintable(importPaths.join(QStringLiteral("\n  "))));
@@ -578,8 +578,8 @@ int main(int argc, char **argv)
     if (resolvedVideo.isEmpty()) {
         std::fprintf(stderr,
                      "[ascii-wallpaper-host] ERROR: No video asset found.\n"
-                     "Checked config (%s), ~/.local/share/ascii-wallpaper/luffy-h264.mp4, and ../assets/luffy-h264.mp4.\n"
-                     "Pass --video <path-to-mp4> or set VideoPath in config.json.\n",
+                     "Checked config (%s), ~/.local/share/ascii-wallpaper/Samurai_ascii.mp4, and ../assets/Samurai_ascii.mp4.\n"
+                     "Open Settings Studio (ascii-wallpaper settings), pass --video <path-to-mp4>, or set VideoPath in config.json.\n",
                      qPrintable(configStore.filePath()));
         return 1;
     }
@@ -622,7 +622,7 @@ int main(int argc, char **argv)
     });
 
     // Verify embedded GPU shader resource is available
-    constexpr auto kEmbeddedShader = ":/qt/qml/org/ascii/luffy/shaders/ascii.frag.qsb";
+    constexpr auto kEmbeddedShader = ":/qt/qml/org/ascii/wallpaper/shaders/ascii.frag.qsb";
 
 #ifdef ASCII_HAVE_X11_DESKTOP
     if (backend == QLatin1String("x11-desktop")) {
@@ -645,7 +645,7 @@ int main(int argc, char **argv)
         if (engine.rootObjects().isEmpty()) {
             std::fprintf(stderr,
                          "[ascii-wallpaper-host] ERROR: Failed to load %s.\n"
-                         "Ensure QtQuick, QtMultimedia, and org.ascii.luffy modules are installed correctly.\n",
+                         "Ensure QtQuick, QtMultimedia, and org.ascii.wallpaper modules are installed correctly.\n",
                          qPrintable(mainUrl.toString()));
             return 1;
         }

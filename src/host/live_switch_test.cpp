@@ -2,11 +2,16 @@
 #include "ConfigStore.h"
 
 #include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QDir>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QMetaMethod>
 #include <QPointer>
 #include <QProcess>
 #include <QQmlComponent>
@@ -32,6 +37,29 @@
     } while (false)
 
 namespace {
+
+class PhaseInterceptor : public QObject
+{
+    Q_OBJECT
+public:
+    QObject *surface = nullptr;
+    bool intercepted = false;
+
+public slots:
+    void onTransitionPhaseChanged()
+    {
+        if (!intercepted && surface
+            && surface->property("transitionPhase").toString() == QLatin1String("capturing_new")
+            && surface->property("hasValidFrame").toBool()) {
+            intercepted = true;
+            QMetaObject::invokeMethod(
+                surface,
+                "handleCaptureTimeout",
+                Q_ARG(QVariant, QStringLiteral("capturing_new"))
+            );
+        }
+    }
+};
 
 bool generateTestMp4(const QString &outPath, const QString &color)
 {
@@ -170,7 +198,7 @@ int main(int argc, char **argv)
     engine.addImportPath(QCoreApplication::applicationDirPath() + QStringLiteral("/qml"));
 
     QQmlComponent surfaceComp(&engine);
-    surfaceComp.loadFromModule(QStringLiteral("org.ascii.luffy"), QStringLiteral("AsciiSurface"));
+    surfaceComp.loadFromModule(QStringLiteral("org.ascii.wallpaper"), QStringLiteral("AsciiSurface"));
     if (surfaceComp.isError()) {
         for (const QQmlError &err : surfaceComp.errors()) {
             std::fprintf(stderr, "[ascii-live-switch-test] QML error: %s\n", qPrintable(err.toString()));
@@ -186,6 +214,10 @@ int main(int argc, char **argv)
     initialProps.insert(QStringLiteral("height"), 180);
     initialProps.insert(QStringLiteral("bridgeHost"), true);
     initialProps.insert(QStringLiteral("syncBridgeConfig"), true);
+    initialProps.insert(QStringLiteral("transitionsAllowed"), true);
+    initialProps.insert(QStringLiteral("transitionsEnabled"), true);
+    initialProps.insert(QStringLiteral("applyReason"), QStringLiteral("manual"));
+    initialProps.insert(QStringLiteral("applySeq"), 1);
 
     QObject *surfaceObj = surfaceComp.createWithInitialProperties(initialProps);
     CHECK(surfaceObj != nullptr, "AsciiSurface must instantiate");
@@ -246,6 +278,10 @@ int main(int argc, char **argv)
             qPrintable(surfaceObj->property("activeErrorText").toString()));
     }
     CHECK(loadedA, "Initial videoA must create 1 pipeline, deliver frame to ShaderEffectSource, and show asciiShader");
+    CHECK(surfaceObj->property("transitionCount").toInt() == 0,
+          "Startup must NEVER execute a transition even when transitionsEnabled=true and applyReason=manual");
+    CHECK(surfaceObj->property("startupComplete").toBool(),
+          "startupComplete must become true after initial valid frame");
     QPointer<QObject> outputA = videoSource->property("sourceItem").value<QObject *>();
 
     bool pixelReadbackVerified = false;
@@ -410,6 +446,176 @@ int main(int argc, char **argv)
     });
     CHECK(recoveredB, "AsciiSurface must recover cleanly and play videoB with exactly 1 active decoder");
 
+    // 6b. Verify authoritative ShaderEffectSource.scheduledUpdateCompleted capture sync (no software fallback)
+    auto *oldCap = surfaceObj->findChild<QQuickItem *>(QStringLiteral("oldAsciiCapture"));
+    auto *newCap = surfaceObj->findChild<QQuickItem *>(QStringLiteral("newAsciiCapture"));
+    CHECK(oldCap != nullptr && newCap != nullptr, "AsciiSurface must expose oldAsciiCapture and newAsciiCapture");
+    CHECK(oldCap->width() > 0 && oldCap->height() > 0 && newCap->width() > 0 && newCap->height() > 0,
+          "oldAsciiCapture and newAsciiCapture must have non-zero geometry so Qt Quick schedules texture updates");
+    CHECK(oldCap->z() < blackBackdrop->z() && newCap->z() < blackBackdrop->z(),
+          "oldAsciiCapture and newAsciiCapture must sit behind blackBackdrop");
+    CHECK(!surfaceObj->property("allowSoftwareCaptureFallbackForTesting").toBool(),
+          "allowSoftwareCaptureFallbackForTesting must default to false in production");
+
+    const int destroyedBeforeManual = surfaceObj->property("pipelineDestroyedCount").toInt();
+    const int transCountBefore = surfaceObj->property("transitionCount").toInt();
+    cfg.insert(QStringLiteral("TransitionsEnabled"), true);
+    cfg.insert(QStringLiteral("ApplyReason"), QStringLiteral("manual"));
+    cfg.insert(QStringLiteral("ApplySeq"), 2);
+    cfg.insert(QStringLiteral("VideoPath"), videoA);
+    CHECK(writer.save(cfg), "Manual Apply config save for videoA must succeed");
+
+    // Normal renderer path (allowSoftwareCaptureFallbackForTesting=false):
+    // Qt Quick's real scheduledUpdateCompleted drives capturing_old -> preparing_new -> capturing_new -> animating -> idle.
+    const bool manualTransitionDone = waitUntil(6000, [&]() {
+        QObject *p = findMediaPlayer(surfaceObj);
+        return p != nullptr
+            && surfaceObj->property("activeVideoPath").toString() == videoA
+            && surfaceObj->property("committedVideoPath").toString() == videoA
+            && surfaceObj->property("hasValidFrame").toBool()
+            && surfaceObj->property("transitionPhase").toString() == QLatin1String("idle")
+            && surfaceObj->property("transitionCount").toInt() == transCountBefore + 1
+            && oldCap->property("sourceItem").value<QObject *>() == nullptr
+            && newCap->property("sourceItem").value<QObject *>() == nullptr;
+    });
+    CHECK(manualTransitionDone, "Manual Apply must complete via real scheduledUpdateCompleted and release capture FBOs");
+
+    // 6c. Delayed old capture timeout on normal renderer path must fall back to instant switch to videoB
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoB))),
+                              Q_ARG(QVariant, videoB), Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    CHECK(surfaceObj->property("transitionPhase").toString() == QLatin1String("capturing_old"),
+          "Must be in capturing_old before timeout");
+    QMetaObject::invokeMethod(surfaceObj, "handleCaptureTimeout", Q_ARG(QVariant, QStringLiteral("capturing_old")));
+    CHECK(surfaceObj->property("transitionPhase").toString() == QLatin1String("idle"),
+          "Delayed old capture timeout must reset transitionPhase to idle");
+    CHECK(oldCap->property("sourceItem").value<QObject *>() == nullptr
+              && newCap->property("sourceItem").value<QObject *>() == nullptr,
+          "Delayed old capture timeout must clear capture sources");
+    CHECK(waitUntil(6000, [&]() {
+        QObject *p = findMediaPlayer(surfaceObj);
+        return p != nullptr
+            && p->property("source").toUrl() == QUrl::fromLocalFile(videoB)
+            && surfaceObj->property("activeVideoPath").toString() == videoB
+            && surfaceObj->property("committedVideoPath").toString() == videoB
+            && surfaceObj->property("hasValidFrame").toBool()
+            && (surfaceObj->property("pipelineCreatedCount").toInt() - surfaceObj->property("pipelineDestroyedCount").toInt()) == 1;
+    }), "Delayed old capture timeout must still switch desktop to videoB via instant fallback");
+
+    // 6d. Rapid Apply across capturing_old, preparing_new, capturing_new, and animating must preserve committedVideoPath until latest finishes
+    surfaceObj->setProperty("allowSoftwareCaptureFallbackForTesting", true);
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoA))),
+                              Q_ARG(QVariant, videoA), Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    CHECK(surfaceObj->property("committedVideoPath").toString() == videoB,
+          "committedVideoPath must remain videoB during capturing_old");
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoC))),
+                              Q_ARG(QVariant, videoC), Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    CHECK(surfaceObj->property("committedVideoPath").toString() == videoB,
+          "committedVideoPath must remain videoB after rapid Apply retargeting to videoC");
+    CHECK(waitUntil(6000, [&]() {
+        QObject *p = findMediaPlayer(surfaceObj);
+        return p != nullptr
+            && p->property("source").toUrl() == QUrl::fromLocalFile(videoC)
+            && surfaceObj->property("committedVideoPath").toString() == videoC
+            && surfaceObj->property("hasValidFrame").toBool()
+            && surfaceObj->property("transitionPhase").toString() == QLatin1String("idle")
+            && (surfaceObj->property("pipelineCreatedCount").toInt() - surfaceObj->property("pipelineDestroyedCount").toInt()) == 1;
+    }), "Rapid Apply must settle on videoC, commit videoC, and leave 1 active decoder");
+    surfaceObj->setProperty("allowSoftwareCaptureFallbackForTesting", false);
+
+    // 6e. Failure recovery must restore committedVideoPath (videoC) AND previous playback snapshot
+    surfaceObj->setProperty("playbackRate", 1.5);
+    surfaceObj->setProperty("loopPlayback", false);
+    surfaceObj->setProperty("volume", 0.42);
+    surfaceObj->setProperty("muted", false);
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(QStringLiteral("/tmp/nonexistent-transition-fail.mp4")))),
+                              Q_ARG(QVariant, QStringLiteral("/tmp/nonexistent-transition-fail.mp4")),
+                              Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    // Mutate playback settings while pending transition is in flight
+    surfaceObj->setProperty("playbackRate", 0.75);
+    surfaceObj->setProperty("loopPlayback", true);
+    surfaceObj->setProperty("volume", 0.9);
+    surfaceObj->setProperty("muted", true);
+    QMetaObject::invokeMethod(surfaceObj, "handleTransitionTimeout");
+    CHECK(surfaceObj->property("transitionPhase").toString() == QLatin1String("idle"),
+          "Failed transition recovery must reset transitionPhase to idle");
+    CHECK(oldCap->property("sourceItem").value<QObject *>() == nullptr
+              && newCap->property("sourceItem").value<QObject *>() == nullptr,
+          "Failed transition recovery must release capture sources");
+    CHECK(waitUntil(6000, [&]() {
+        QObject *p = findMediaPlayer(surfaceObj);
+        return p != nullptr
+            && p->property("source").toUrl() == QUrl::fromLocalFile(videoC)
+            && surfaceObj->property("activeVideoPath").toString() == videoC
+            && surfaceObj->property("committedVideoPath").toString() == videoC
+            && surfaceObj->property("hasValidFrame").toBool()
+            && qFuzzyCompare(surfaceObj->property("playbackRate").toDouble(), 1.5)
+            && !surfaceObj->property("loopPlayback").toBool()
+            && qFuzzyCompare(surfaceObj->property("volume").toDouble(), 0.42)
+            && !surfaceObj->property("muted").toBool()
+            && (surfaceObj->property("pipelineCreatedCount").toInt() - surfaceObj->property("pipelineDestroyedCount").toInt()) == 1;
+    }), "Failed transition recovery must restore committed videoC, all playback settings, and 1 active decoder");
+
+    // 6f. Instant-reveal fallback in handleCaptureTimeout("capturing_new") must commit new wallpaper and playback snapshot
+    surfaceObj->setProperty("loopPlayback", true);
+    surfaceObj->setProperty("playbackRate", 1.25);
+    PhaseInterceptor interceptor;
+    interceptor.surface = surfaceObj;
+    const int phasePropIdx = surfaceObj->metaObject()->indexOfProperty("transitionPhase");
+    const int validPropIdx = surfaceObj->metaObject()->indexOfProperty("hasValidFrame");
+    CHECK(phasePropIdx >= 0 && validPropIdx >= 0, "AsciiSurface must expose transitionPhase and hasValidFrame properties");
+    const QMetaMethod phaseSig = surfaceObj->metaObject()->property(phasePropIdx).notifySignal();
+    const QMetaMethod validSig = surfaceObj->metaObject()->property(validPropIdx).notifySignal();
+    const int slotIdx = interceptor.metaObject()->indexOfSlot("onTransitionPhaseChanged()");
+    CHECK(phaseSig.isValid() && validSig.isValid() && slotIdx >= 0, "PhaseInterceptor signal/slot must be valid");
+    const QMetaObject::Connection phaseConn = QObject::connect(
+        surfaceObj,
+        phaseSig,
+        &interceptor,
+        interceptor.metaObject()->method(slotIdx)
+    );
+    const QMetaObject::Connection validConn = QObject::connect(
+        surfaceObj,
+        validSig,
+        &interceptor,
+        interceptor.metaObject()->method(slotIdx)
+    );
+    CHECK(static_cast<bool>(phaseConn) && static_cast<bool>(validConn), "PhaseInterceptor must connect to transitionPhaseChanged and hasValidFrameChanged");
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoA))),
+                              Q_ARG(QVariant, videoA), Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    CHECK(waitUntil(6000, [&]() {
+        return interceptor.intercepted && surfaceObj->property("transitionPhase").toString() == QLatin1String("idle");
+    }), "capturing_new instant reveal must intercept capturing_new and reset transitionPhase to idle");
+    QObject::disconnect(phaseConn);
+    QObject::disconnect(validConn);
+    CHECK(surfaceObj->property("committedVideoPath").toString() == videoA,
+          "capturing_new instant reveal must commit videoA");
+    CHECK(qFuzzyCompare(surfaceObj->property("committedPlaybackSnapshot").toMap().value(QStringLiteral("playbackRate")).toDouble(), 1.25),
+          "capturing_new instant reveal must commit current playbackRate snapshot");
+
+    // 6g. Instant-reveal fallback in handleTransitionTimeout() during animating must commit new wallpaper and playback snapshot
+    surfaceObj->setProperty("playbackRate", 1.75);
+    QMetaObject::invokeMethod(surfaceObj, "beginManualTransition",
+                              Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoB))),
+                              Q_ARG(QVariant, videoB), Q_ARG(QVariant, 320), Q_ARG(QVariant, 180));
+    CHECK(waitUntil(6000, [&]() {
+        return surfaceObj->property("transitionPhase").toString() == QLatin1String("animating")
+            && surfaceObj->property("hasValidFrame").toBool();
+    }), "Transition to videoB must reach animating with valid frame");
+    QMetaObject::invokeMethod(surfaceObj, "handleTransitionTimeout");
+    CHECK(surfaceObj->property("transitionPhase").toString() == QLatin1String("idle"),
+          "animating timeout instant reveal must reset transitionPhase to idle");
+    CHECK(surfaceObj->property("committedVideoPath").toString() == videoB,
+          "animating timeout instant reveal must commit videoB");
+    CHECK(qFuzzyCompare(surfaceObj->property("committedPlaybackSnapshot").toMap().value(QStringLiteral("playbackRate")).toDouble(), 1.75),
+          "animating timeout instant reveal must commit current playbackRate snapshot");
+    // Reset playbackRate to 1.0 before SettingsWindow tests
+    surfaceObj->setProperty("playbackRate", 1.0);
+
     delete surfaceObj;
 
     // 6. Verify ControlPanel.qml FileDialog.currentFolder URL encoding & Home fallback
@@ -445,8 +651,249 @@ int main(int argc, char **argv)
         delete panelObj;
     }
 
+    // 7. Verify SettingsWindow.qml Apply / Cancel / Preview Isolation / TransitionsEnabled persistence
+    const QString settingsWindowPath = QStringLiteral(ASCII_SOURCE_ROOT "/wallpaper/contents/ui/SettingsWindow.qml");
+    if (QFileInfo::exists(settingsWindowPath)) {
+        // Seed config.json with videoA before opening SettingsWindow
+        cfg.insert(QStringLiteral("VideoPath"), videoA);
+        cfg.insert(QStringLiteral("TransitionsEnabled"), true);
+        CHECK(writer.save(cfg), "Seed config.json with videoA must succeed");
+
+        QQmlComponent studioComp(&engine, QUrl::fromLocalFile(settingsWindowPath));
+        if (studioComp.isError()) {
+            for (const QQmlError &err : studioComp.errors()) {
+                std::fprintf(stderr, "[ascii-live-switch-test] SettingsWindow QML error: %s\n", qPrintable(err.toString()));
+            }
+            return 1;
+        }
+        QObject *studioObj = studioComp.create();
+        CHECK(studioObj != nullptr, "SettingsWindow.qml must instantiate");
+
+        QObject *previewSurface = studioObj->findChild<QObject *>();
+        Q_UNUSED(previewSurface);
+        CHECK(studioObj->property("appliedVideoPath").toString() == videoA,
+              "SettingsWindow must initialize appliedVideoPath from config");
+        CHECK(!studioObj->property("hasPendingWallpaper").toBool(),
+              "SettingsWindow must start with no pending wallpaper");
+        CHECK(studioObj->property("transitionDurationMs").toInt() == 1500,
+              "SettingsWindow must default transitionDurationMs to 1500");
+        CHECK(studioObj->property("activeTab").toString() == QLatin1String("general"),
+              "SettingsWindow must start on general tab");
+        auto *transPanel = studioObj->findChild<QQuickItem *>(QStringLiteral("transitionsTabPanel"));
+        CHECK(transPanel != nullptr && !transPanel->isVisible(),
+              "transitionsTabPanel must be hidden while on general tab");
+        studioObj->setProperty("activeTab", QStringLiteral("transitions"));
+        CHECK(transPanel->isVisible(),
+              "transitionsTabPanel must become visible when activeTab switches to transitions");
+        auto *galleryGrid = studioObj->findChild<QQuickItem *>(QStringLiteral("transitionGalleryGrid"));
+        CHECK(galleryGrid != nullptr && waitUntil(500, [&]() { return galleryGrid->width() >= 600; }),
+              "transitionGalleryGrid must fill the dock width (>= 600px) rather than collapsing");
+        CHECK(studioObj->findChild<QObject *>(QStringLiteral("studioWorkspace")) == nullptr
+                  && studioObj->findChild<QObject *>(QStringLiteral("transitionsPage")) == nullptr,
+              "Legacy standalone studioWorkspace / transitionsPage must not exist");
+        CHECK(!studioObj->property("advBehaviorOpen").toBool()
+                  && !studioObj->property("advTimingOpen").toBool()
+                  && !studioObj->property("advVisualOpen").toBool()
+                  && !studioObj->property("advQualityOpen").toBool()
+                  && !studioObj->property("advPresetsOpen").toBool(),
+              "Advanced transition sections must be collapsed by default");
+        studioObj->setProperty("transitionDurationMs", 2100);
+        studioObj->setProperty("charSize", 13);
+        QMetaObject::invokeMethod(studioObj, "resetAllTransitionSettings");
+        CHECK(studioObj->property("transitionDurationMs").toInt() == 1500,
+              "resetAllTransitionSettings must restore default TransitionDurationMs");
+        CHECK(studioObj->property("charSize").toInt() == 13,
+              "resetAllTransitionSettings must not alter unrelated CharSize setting");
+
+        // Custom preset save, rename (valid + invalid/built-in/duplicate rejection + cancel), and delete
+        QObject *prevEng = studioObj->findChild<QObject *>();
+        Q_UNUSED(prevEng);
+        QVariant retVal;
+        studioObj->setProperty("transitionDurationMs", 1234);
+        QObject *engineSingleton = nullptr;
+        for (QObject *child : studioObj->findChildren<QObject *>()) {
+            if (child->metaObject()->className() == QByteArrayLiteral("TransitionEngine")) {
+                engineSingleton = child;
+                break;
+            }
+        }
+        CHECK(engineSingleton != nullptr, "SettingsWindow must instantiate TransitionEngine");
+        bool savedCustom = false;
+        QMetaObject::invokeMethod(studioObj, "currentTransitionSettingsMap", Q_RETURN_ARG(QVariant, retVal));
+        QMetaObject::invokeMethod(engineSingleton, "saveCustomPreset", Q_RETURN_ARG(bool, savedCustom),
+                                  Q_ARG(QString, QStringLiteral("CustomA")), Q_ARG(QVariantMap, retVal.toMap()));
+        CHECK(savedCustom, "Saving CustomA preset must succeed");
+        studioObj->setProperty("transitionCustomPresetsJson", engineSingleton->property("customPresetsJson"));
+        studioObj->setProperty("transitionActivePreset", QStringLiteral("CustomA"));
+
+        bool renameOk = false;
+        QMetaObject::invokeMethod(studioObj, "beginRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("Cinematic")));
+        CHECK(!retVal.toBool(), "beginRenameCustomPreset must reject built-in preset");
+        QMetaObject::invokeMethod(studioObj, "beginRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("CustomA")));
+        CHECK(retVal.toBool(), "beginRenameCustomPreset must accept custom preset CustomA");
+        QMetaObject::invokeMethod(studioObj, "cancelRenameCustomPreset");
+        CHECK(studioObj->property("renamePresetTarget").toString().isEmpty(),
+              "cancelRenameCustomPreset must clear renamePresetTarget");
+
+        QMetaObject::invokeMethod(studioObj, "beginRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("CustomA")));
+        QMetaObject::invokeMethod(studioObj, "confirmRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("   ")));
+        CHECK(!retVal.toBool(), "confirmRenameCustomPreset must reject empty name");
+        QMetaObject::invokeMethod(studioObj, "confirmRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("Cinematic")));
+        CHECK(!retVal.toBool(), "confirmRenameCustomPreset must reject built-in name");
+        QMetaObject::invokeMethod(studioObj, "confirmRenameCustomPreset", Q_RETURN_ARG(QVariant, retVal),
+                                  Q_ARG(QVariant, QStringLiteral("CustomB")));
+        CHECK(retVal.toBool(), "confirmRenameCustomPreset must succeed for valid CustomB");
+        CHECK(studioObj->property("transitionActivePreset").toString() == QLatin1String("CustomB"),
+              "Renaming active custom preset must update transitionActivePreset");
+        QMetaObject::invokeMethod(engineSingleton, "deleteCustomPreset", Q_RETURN_ARG(bool, renameOk),
+                                  Q_ARG(QString, QStringLiteral("CustomB")));
+        CHECK(renameOk, "Deleting renamed CustomB preset must succeed");
+        studioObj->setProperty("transitionCustomPresetsJson", engineSingleton->property("customPresetsJson"));
+        studioObj->setProperty("transitionDurationMs", 1500);
+        studioObj->setProperty("transitionSelectedId", 7);
+        studioObj->setProperty("activeTab", QStringLiteral("general"));
+        CHECK(!transPanel->isVisible(),
+              "transitionsTabPanel must hide when switching back to general tab");
+        CHECK(studioObj->property("transitionSelectedId").toInt() == 7,
+              "Switching tabs must preserve transitionSelectedId");
+
+        // Previewing a transition in Settings Studio must NOT alter committed desktop config or ApplySeq
+        QMetaObject::invokeMethod(studioObj, "previewSelectedTransition", Q_ARG(QVariant, 15));
+        CHECK(writer.load().value(QStringLiteral("VideoPath")).toString() == videoA,
+              "Transition preview must NOT change desktop VideoPath");
+        CHECK(writer.load().value(QStringLiteral("ApplySeq")).toInt() == 0
+                  || writer.load().value(QStringLiteral("ApplySeq")).toInt() == cfg.value(QStringLiteral("ApplySeq")).toInt(),
+              "Transition preview must NOT increment ApplySeq");
+
+        // Select videoB -> pending only, config.json must stay videoA
+        QMetaObject::invokeMethod(studioObj, "handleBrowseAccepted", Q_ARG(QVariant, QUrl::fromLocalFile(videoB).toString()));
+        CHECK(studioObj->property("videoPath").toString() == videoB, "Pending videoPath must update to videoB");
+        CHECK(studioObj->property("hasPendingWallpaper").toBool(), "hasPendingWallpaper must become true");
+        CHECK(studioObj->property("appliedVideoPath").toString() == videoA, "appliedVideoPath must remain videoA before Apply");
+        CHECK(writer.load().value(QStringLiteral("VideoPath")).toString() == videoA,
+              "Selecting wallpaper in browser must NOT overwrite config.json VideoPath");
+
+        // Select videoC -> pending updates to videoC, config.json still videoA
+        QMetaObject::invokeMethod(studioObj, "handleBrowseAccepted", Q_ARG(QVariant, QUrl::fromLocalFile(videoC).toString()));
+        CHECK(studioObj->property("videoPath").toString() == videoC, "Pending videoPath must update to videoC");
+        CHECK(writer.load().value(QStringLiteral("VideoPath")).toString() == videoA,
+              "Multiple selections must NOT modify desktop config.json");
+
+        // Cancel -> discards pending videoC, restores videoA
+        QMetaObject::invokeMethod(studioObj, "cancelPendingWallpaper");
+        CHECK(studioObj->property("videoPath").toString() == videoA, "Cancel must restore videoPath to appliedVideoPath");
+        CHECK(!studioObj->property("hasPendingWallpaper").toBool(), "Cancel must clear hasPendingWallpaper");
+        CHECK(writer.load().value(QStringLiteral("VideoPath")).toString() == videoA,
+              "Cancel must preserve config.json VideoPath");
+
+        // Failed Apply (no desktop host or Plasma running) -> SettingsWindow MUST stay open with error
+        QObject *bridgeSingleton = engine.singletonInstance<QObject *>(
+            QStringLiteral("org.ascii.wallpaper"),
+            QStringLiteral("AsciiBridge")
+        );
+        CHECK(bridgeSingleton != nullptr, "AsciiBridge singleton must be accessible from QML engine");
+        QMetaObject::invokeMethod(
+            bridgeSingleton,
+            "setPlasmaServiceNameForTesting",
+            Q_ARG(QString, QStringLiteral("org.kde.plasmashell.UnavailableForTest"))
+        );
+        QMetaObject::invokeMethod(studioObj, "handleBrowseAccepted", Q_ARG(QVariant, QUrl::fromLocalFile(videoB).toString()));
+        QMetaObject::invokeMethod(studioObj, "applyWallpaper");
+        CHECK(studioObj->property("visible").toBool(),
+              "Failed Apply must keep SettingsWindow open");
+        CHECK(!studioObj->property("validationError").toString().isEmpty(),
+              "Failed Apply must surface a validationError message");
+        CHECK(studioObj->property("appliedVideoPath").toString() == videoA,
+              "Failed Apply must preserve appliedVideoPath=videoA");
+        CHECK(studioObj->property("hasPendingWallpaper").toBool(),
+              "Failed Apply must preserve pending wallpaper state for retry");
+        QMetaObject::invokeMethod(
+            bridgeSingleton,
+            "setPlasmaServiceNameForTesting",
+            Q_ARG(QString, QString())
+        );
+
+        // Launch separate desktop host process on session D-Bus to verify real end-to-end Apply -> Close -> Desktop Switch
+        const QString hostBin = QCoreApplication::applicationDirPath() + QStringLiteral("/ascii-wallpaper-host");
+        CHECK(QFileInfo::exists(hostBin), "ascii-wallpaper-host binary must exist for D-Bus Apply test");
+        QProcess hostProc;
+        hostProc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        hostProc.start(hostBin, {
+            QStringLiteral("--backend"), QStringLiteral("window"),
+            QStringLiteral("--video"), videoA,
+            QStringLiteral("--quit-after"), QStringLiteral("8000")
+        });
+        CHECK(hostProc.waitForStarted(3000), "ascii-wallpaper-host process must start");
+
+        const bool dbusReady = waitUntil(4000, []() {
+            QDBusConnection bus = QDBusConnection::sessionBus();
+            return bus.isConnected()
+                && bus.interface()
+                && bus.interface()->isServiceRegistered(QStringLiteral("org.ascii.wallpaper.Control"));
+        });
+        CHECK(dbusReady, "ascii-wallpaper-host must register org.ascii.wallpaper.Control on session D-Bus");
+
+        // Successful Apply -> dispatches to desktop host via D-Bus, updates committed state, and closes SettingsWindow
+        QMetaObject::invokeMethod(studioObj, "applyWallpaper");
+        CHECK(!studioObj->property("visible").toBool(),
+              "Successful Apply must close SettingsWindow");
+        CHECK(studioObj->property("appliedVideoPath").toString() == videoB, "Apply must commit appliedVideoPath to videoB");
+        CHECK(!studioObj->property("hasPendingWallpaper").toBool(), "Apply must clear hasPendingWallpaper");
+        const QVariantMap afterApply = writer.load();
+        CHECK(afterApply.value(QStringLiteral("VideoPath")).toString() == videoB, "Apply must persist VideoPath=videoB");
+        CHECK(afterApply.value(QStringLiteral("ApplyReason")).toString() == QLatin1String("manual"),
+              "Apply must tag ApplyReason=manual");
+        CHECK(afterApply.value(QStringLiteral("ApplySeq")).toInt() > 0,
+              "Apply must set positive ApplySeq");
+
+        // Verify the running desktop host process actually switched to videoB over D-Bus
+        const bool hostSwitched = waitUntil(5000, [&]() {
+            QDBusInterface iface(
+                QStringLiteral("org.ascii.wallpaper.Control"),
+                QStringLiteral("/Control"),
+                QStringLiteral("org.freedesktop.DBus.Properties"),
+                QDBusConnection::sessionBus()
+            );
+            QDBusReply<QVariant> rep = iface.call(QStringLiteral("Get"), QStringLiteral("org.ascii.wallpaper.Control"), QStringLiteral("videoPath"));
+            return rep.isValid() && rep.value().toString() == videoB;
+        });
+        CHECK(hostSwitched, "Desktop host must receive manual Apply and switch to videoB over D-Bus");
+
+        hostProc.terminate();
+        if (!hostProc.waitForFinished(2000)) {
+            hostProc.kill();
+            hostProc.waitForFinished(1000);
+        }
+
+        delete studioObj;
+    }
+
+    // 8. Verify QML destruction while Qt.callLater from beginVideoSwitch is pending does not crash or throw TypeError
+    {
+        QObject *tempSurface = surfaceComp.create();
+        CHECK(tempSurface != nullptr, "Temporary AsciiSurface must instantiate for destruction test");
+        tempSurface->setProperty("width", 320);
+        tempSurface->setProperty("height", 180);
+        QMetaObject::invokeMethod(
+            tempSurface,
+            "beginVideoSwitch",
+            Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(videoA)))
+        );
+        delete tempSurface;
+        for (int i = 0; i < 10; ++i) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+    }
+
     std::printf(
         "[ascii-live-switch-test] PASS: live QML MediaPlayer switching, ShaderEffectSource/pipelineHost visibility & stacking, invalid-video preservation, and FileDialog URL encoding verified (rhiPixelReadback=%s)\n",
         pixelReadbackVerified ? "verified" : "skipped-software-backend");
     return 0;
 }
+
+#include "live_switch_test.moc"

@@ -11,7 +11,7 @@ from typing import Iterable, Mapping, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
-DEFAULT_VIDEO_PATH = PROJECT_DIR / "assets" / "luffy-h264.mp4"
+DEFAULT_VIDEO_PATH = PROJECT_DIR / "assets" / "Samurai_ascii.mp4"
 
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -209,9 +209,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "restart":
-            target_video = args.video_path if args.video_path is not None else str(DEFAULT_VIDEO_PATH)
             backend.restart(
-                video_path=target_video,
+                video_path=args.video_path,
                 extra_args=unknown,
                 state_file=state_file,
             )

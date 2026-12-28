@@ -7,7 +7,7 @@ HOST_BIN="${HOME}/.local/bin/ascii-wallpaper-host"
 if [[ ! -x "$HOST_BIN" ]]; then
     HOST_BIN="$PROJECT_DIR/build/ascii-wallpaper-host"
 fi
-VIDEO_PATH="$PROJECT_DIR/assets/luffy-h264.mp4"
+VIDEO_PATH="$PROJECT_DIR/assets/Samurai_ascii.mp4"
 
 log()  { printf '[smoke-test] %s\n' "$*"; }
 fail() { printf '[smoke-test] FAIL: %s\n' "$*" >&2; exit 1; }

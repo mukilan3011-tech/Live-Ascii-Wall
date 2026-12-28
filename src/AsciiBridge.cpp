@@ -22,9 +22,9 @@
 #include <cstdio>
 
 namespace {
-constexpr auto kServiceName = "org.ascii.luffy.Control";
+constexpr auto kServiceName = "org.ascii.wallpaper.Control";
 constexpr auto kObjectPath = "/Control";
-constexpr auto kInterfaceName = "org.ascii.luffy.Control";
+constexpr auto kInterfaceName = "org.ascii.wallpaper.Control";
 } // namespace
 
 AsciiBridge::AsciiBridge(QObject *parent)
@@ -430,6 +430,11 @@ void AsciiBridge::applyWallpaperConfig(const QString &jsonPayload)
     emit applyWallpaperConfigRequested(map);
 }
 
+void AsciiBridge::setPlasmaServiceNameForTesting(const QString &serviceName)
+{
+    m_plasmaServiceName = serviceName.isEmpty() ? QStringLiteral("org.kde.plasmashell") : serviceName;
+}
+
 bool AsciiBridge::applyPlasmaConfig(const QVariantMap &values)
 {
     m_configStore.save(values);
@@ -439,7 +444,7 @@ bool AsciiBridge::applyPlasmaConfig(const QVariantMap &values)
         return false;
 
     QDBusInterface plasma(
-        QStringLiteral("org.kde.plasmashell"),
+        m_plasmaServiceName,
         QStringLiteral("/PlasmaShell"),
         QStringLiteral("org.kde.PlasmaShell"),
         bus
@@ -453,8 +458,8 @@ bool AsciiBridge::applyPlasmaConfig(const QVariantMap &values)
     const QString script = QStringLiteral(
         "var cfg = %1;\n"
         "for (var d of desktops()) {\n"
-        "    if (d.wallpaperPlugin === 'org.ascii.luffy') {\n"
-        "        d.currentConfigGroup = ['Wallpaper', 'org.ascii.luffy', 'General'];\n"
+        "    if (d.wallpaperPlugin === 'org.ascii.wallpaper') {\n"
+        "        d.currentConfigGroup = ['Wallpaper', 'org.ascii.wallpaper', 'General'];\n"
         "        for (var k in cfg) { d.writeConfig(k, cfg[k]); }\n"
         "    }\n"
         "}\n"
@@ -470,7 +475,7 @@ QVariantMap AsciiBridge::readPlasmaConfig()
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.isConnected()) {
         QDBusInterface plasma(
-            QStringLiteral("org.kde.plasmashell"),
+            m_plasmaServiceName,
             QStringLiteral("/PlasmaShell"),
             QStringLiteral("org.kde.PlasmaShell"),
             bus
@@ -479,8 +484,8 @@ QVariantMap AsciiBridge::readPlasmaConfig()
             const QString script = QStringLiteral(
                 "var res = {};\n"
                 "for (var d of desktops()) {\n"
-                "    if (d.wallpaperPlugin === 'org.ascii.luffy') {\n"
-                "        d.currentConfigGroup = ['Wallpaper', 'org.ascii.luffy', 'General'];\n"
+                "    if (d.wallpaperPlugin === 'org.ascii.wallpaper' || d.wallpaperPlugin === 'org.ascii.luffy') {\n"
+                "        d.currentConfigGroup = ['Wallpaper', d.wallpaperPlugin, 'General'];\n"
                 "        var keys = d.configKeys || [];\n"
                 "        for (var i = 0; i < keys.length; i++) { res[keys[i]] = d.readConfig(keys[i]); }\n"
                 "        break;\n"
@@ -579,7 +584,11 @@ int AsciiBridge::nextApplySeq()
 
 void AsciiBridge::loadAutostartPrefFast()
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     QString stateRoot = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+#else
+    QString stateRoot = qEnvironmentVariable("XDG_STATE_HOME");
+#endif
     if (stateRoot.isEmpty()) {
         stateRoot = QDir::homePath() + QStringLiteral("/.local/state");
     }

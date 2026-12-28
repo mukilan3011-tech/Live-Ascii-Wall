@@ -3,9 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-PLUGIN_ID="org.ascii.luffy"
+PLUGIN_ID="org.ascii.wallpaper"
+LEGACY_PLUGIN_ID="org.ascii.luffy"
 PLASMA_PKG_DIR="${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}"
-QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/luffy"
+QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/wallpaper"
+LEGACY_QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/luffy"
 HOST_BIN="${HOME}/.local/bin/ascii-wallpaper-host"
 CLI_LINK="${HOME}/.local/bin/ascii-wallpaper"
 PLASMA_ENV_DIR="${HOME}/.config/plasma-workspace/env"
@@ -40,7 +42,7 @@ backup state (~/.local/state/ascii-wallpaper/previous-wallpaper.json) are preser
 
 Options:
   --full-cleanup  Also remove generated atlas cache, the project-owned
-                  luffy-h264.mp4 symlink, previous-wallpaper.json backup state,
+                  Samurai_ascii.mp4 symlink, previous-wallpaper.json backup state,
                   and unmodified default config.json (user-modified config.json
                   and unrelated files are always preserved).
 EOF
@@ -241,7 +243,7 @@ if [[ "$ACTIVE_STATE" == "1" ]]; then
     else
         log "No saved wallpaper backup found; switching active desktop back to org.kde.image..."
         if ! qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
-            'for (var d of desktops()) { if (d.wallpaperPlugin === "org.ascii.luffy") d.wallpaperPlugin = "org.kde.image"; }' >/dev/null; then
+            'for (var d of desktops()) { if (d.wallpaperPlugin === "org.ascii.wallpaper" || d.wallpaperPlugin === "org.ascii.luffy") d.wallpaperPlugin = "org.kde.image"; }' >/dev/null; then
             fail "Failed to switch active desktop away from $PLUGIN_ID; aborting uninstall."
         fi
     fi
@@ -297,9 +299,9 @@ if [[ -d "$QML_INSTALL_DIR" ]]; then
 
         for qml_file in \
             "$QML_INSTALL_DIR/qmldir" \
-            "$QML_INSTALL_DIR/libasciiluffyplugin.so" \
-            "$QML_INSTALL_DIR/libasciiluffypluginplugin.so" \
-            "$QML_INSTALL_DIR/asciiluffyplugin.qmltypes"
+            "$QML_INSTALL_DIR/libasciiwallpaperplugin.so" \
+            "$QML_INSTALL_DIR/libasciiwallpaperpluginplugin.so" \
+            "$QML_INSTALL_DIR/asciiwallpaperplugin.qmltypes"
         do
             if [[ -f "$qml_file" && ! -L "$qml_file" ]]; then
                 rm -f -- "$qml_file"
@@ -666,17 +668,37 @@ if [[ "$FULL_CLEANUP" -eq 1 ]]; then
         rmdir --ignore-fail-on-non-empty "$CACHE_DIR" 2>/dev/null || true
     fi
 
-    if [[ -L "$DATA_DIR/luffy-h264.mp4" ]]; then
-        LINK_TARGET="$(readlink -f "$DATA_DIR/luffy-h264.mp4" 2>/dev/null || true)"
-        EXPECTED_ASSET="$(readlink -f "$PROJECT_DIR/assets/luffy-h264.mp4" 2>/dev/null || true)"
-        if [[ -n "$EXPECTED_ASSET" && "$LINK_TARGET" == "$EXPECTED_ASSET" ]]; then
-            log "Removing managed video symlink $DATA_DIR/luffy-h264.mp4..."
-            rm -f "$DATA_DIR/luffy-h264.mp4"
-        else
-            warn "Preserving $DATA_DIR/luffy-h264.mp4: symlink target differs from project asset."
+    for asset_name in Samurai_ascii.mp4 luffy-h264.mp4; do
+        if [[ -L "$DATA_DIR/$asset_name" ]]; then
+            LINK_TARGET="$(readlink -f "$DATA_DIR/$asset_name" 2>/dev/null || true)"
+            EXPECTED_ASSET="$(readlink -f "$PROJECT_DIR/assets/$asset_name" 2>/dev/null || true)"
+            if [[ -n "$EXPECTED_ASSET" && "$LINK_TARGET" == "$EXPECTED_ASSET" ]]; then
+                log "Removing managed video symlink $DATA_DIR/$asset_name..."
+                rm -f "$DATA_DIR/$asset_name"
+            else
+                warn "Preserving $DATA_DIR/$asset_name: symlink target differs from project asset."
+            fi
         fi
-    fi
+    done
     rmdir --ignore-fail-on-non-empty "$DATA_DIR" 2>/dev/null || true
+
+    if kpackagetool6 --type Plasma/Wallpaper --show "$LEGACY_PLUGIN_ID" >/dev/null 2>&1; then
+        log "Removing legacy Plasma wallpaper plugin '$LEGACY_PLUGIN_ID'..."
+        kpackagetool6 --type Plasma/Wallpaper --remove "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 || true
+    fi
+    if [[ -d "$LEGACY_QML_INSTALL_DIR" && ! -L "$LEGACY_QML_INSTALL_DIR" ]] &&
+       [[ -f "$LEGACY_QML_INSTALL_DIR/qmldir" ]] &&
+       grep -Fqx "module $LEGACY_PLUGIN_ID" "$LEGACY_QML_INSTALL_DIR/qmldir" 2>/dev/null; then
+        for qml_file in \
+            "$LEGACY_QML_INSTALL_DIR/qmldir" \
+            "$LEGACY_QML_INSTALL_DIR/libasciiluffyplugin.so" \
+            "$LEGACY_QML_INSTALL_DIR/libasciiluffypluginplugin.so" \
+            "$LEGACY_QML_INSTALL_DIR/asciiluffyplugin.qmltypes"
+        do
+            [[ -f "$qml_file" && ! -L "$qml_file" ]] && rm -f -- "$qml_file" || true
+        done
+        rmdir --ignore-fail-on-non-empty "$LEGACY_QML_INSTALL_DIR" 2>/dev/null || true
+    fi
 
     if [[ -f "$STATE_FILE" && ! -L "$STATE_FILE" ]]; then
         log "Removing saved previous-wallpaper backup $STATE_FILE..."
@@ -696,7 +718,8 @@ except Exception:
     sys.exit(1)
 if not isinstance(data, dict):
     sys.exit(1)
-defaults = {
+
+legacy_defaults = {
     "VideoPath": "",
     "CharSize": 9,
     "Density": 1.0,
@@ -718,13 +741,62 @@ defaults = {
     "Muted": True,
 }
 
-if data.keys() != defaults.keys():
+transition_defaults = {
+    "TransitionsEnabled": True,
+    "TransitionDurationMs": 1500,
+    "TransitionMode": "shuffle",
+    "TransitionSelectedId": 0,
+    "TransitionIntensity": 1.0,
+    "TransitionEasing": "InOutCubic",
+    "TransitionQuality": 1,
+    "TransitionDisabledIds": "",
+    "TransitionOnStartup": True,
+    "TransitionOnManual": True,
+    "TransitionRepeatPolicy": "avoid_previous",
+    "TransitionDirection": "forward",
+    "TransitionDelayMs": 0,
+    "TransitionSpeed": 1.0,
+    "TransitionStrength": 1.0,
+    "TransitionBackgroundFade": 0.0,
+    "TransitionEdgeSoftness": 0.5,
+    "TransitionNoiseIntensity": 1.0,
+    "TransitionDistortion": 1.0,
+    "TransitionZoomIntensity": 1.0,
+    "TransitionMovementIntensity": 1.0,
+    "TransitionColorBlend": 1.0,
+    "TransitionParticleDensity": 1.0,
+    "TransitionWaveFrequency": 1.0,
+    "TransitionQualityMode": "manual",
+    "TransitionRestrictExpensive": False,
+    "TransitionActivePreset": "Cinematic",
+    "TransitionCustomPresetsJson": "{}",
+    "ApplyReason": "",
+    "ApplySeq": 0,
+}
+
+current_defaults = {**legacy_defaults, **transition_defaults}
+
+if data.keys() == current_defaults.keys():
+    defaults = current_defaults
+elif data.keys() == legacy_defaults.keys():
+    defaults = legacy_defaults
+else:
     sys.exit(1)
 
 for key, expected in defaults.items():
     actual = data[key]
-    if type(actual) is not type(expected) or actual != expected:
-        sys.exit(1)
+    if isinstance(expected, bool):
+        if type(actual) is not bool or actual != expected:
+            sys.exit(1)
+    elif isinstance(expected, int):
+        if type(actual) is not int or actual != expected:
+            sys.exit(1)
+    elif isinstance(expected, float):
+        if type(actual) not in (int, float) or isinstance(actual, bool) or actual != expected:
+            sys.exit(1)
+    else:
+        if type(actual) is not type(expected) or actual != expected:
+            sys.exit(1)
 
 sys.exit(0)
 PY

@@ -81,7 +81,7 @@ class Phase3BAutostartTests(unittest.TestCase):
             applets_rc.write_text(
                 "[Containments][213]\n"
                 "plugin=org.kde.plasma.folder\n"
-                "wallpaperplugin=org.ascii.luffy\n\n"
+                "wallpaperplugin=org.ascii.wallpaper\n\n"
                 "[Containments][42]\n"
                 "wallpaperplugin=org.kde.image\n",
                 encoding="utf-8",
@@ -98,7 +98,7 @@ class Phase3BAutostartTests(unittest.TestCase):
                 xdg_autostart_dir=home / ".config/autostart",
                 autostart_pref_file=pref_file,
             )
-            fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {}}]
+            fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.wallpaper", "general": {}}]
 
             # Enable while ASCII is already running: must NOT interrupt playback (start() not called)
             with (
@@ -136,7 +136,7 @@ class Phase3BAutostartTests(unittest.TestCase):
             self.assertTrue(info_disabled["persistence_verified"])
             self.assertEqual(info_disabled["next_login_wallpaper"], "Previous KDE wallpaper")
             # appletsrc is untouched while live session continues
-            self.assertIn("org.ascii.luffy", applets_rc.read_text(encoding="utf-8"))
+            self.assertIn("org.ascii.wallpaper", applets_rc.read_text(encoding="utf-8"))
 
     def test_plasma_native_autostart_status_when_not_persisted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,7 +203,7 @@ class Phase3BAutostartTests(unittest.TestCase):
                 xdg_autostart_dir=home / ".config/autostart",
                 autostart_pref_file=pref_file,
             )
-            fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {}}]
+            fake_desktops = [{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.wallpaper", "general": {}}]
             with mock.patch.object(backend, "_query_live_desktops", return_value=fake_desktops):
                 info = backend.autostart_status()
 
@@ -221,7 +221,7 @@ class Phase3BAutostartTests(unittest.TestCase):
             applets_rc = home / ".config/plasma-org.kde.plasma.desktop-appletsrc"
             applets_rc.parent.mkdir(parents=True, exist_ok=True)
             applets_rc.write_text(
-                "[Containments][213]\nwallpaperplugin=org.ascii.luffy\n",
+                "[Containments][213]\nwallpaperplugin=org.ascii.wallpaper\n",
                 encoding="utf-8",
             )
             env_file = self._create_managed_env_script(home)
@@ -250,7 +250,7 @@ class Phase3BAutostartTests(unittest.TestCase):
             applets_rc = home / ".config/plasma-org.kde.plasma.desktop-appletsrc"
             applets_rc.parent.mkdir(parents=True, exist_ok=True)
             applets_rc.write_text(
-                "[Containments][213]\nwallpaperplugin=org.ascii.luffy\n",
+                "[Containments][213]\nwallpaperplugin=org.ascii.wallpaper\n",
                 encoding="utf-8",
             )
             env_file = self._create_managed_env_script(home)
@@ -277,7 +277,7 @@ class Phase3BAutostartTests(unittest.TestCase):
                 mock.patch.object(
                     backend,
                     "_query_live_desktops",
-                    return_value=[{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {}}],
+                    return_value=[{"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.wallpaper", "general": {}}],
                 ),
             ):
                 buf = io.StringIO()
@@ -326,7 +326,7 @@ class Phase3BAutostartTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. enabled=False -> restores previous wallpaper even if Plasma flushed org.ascii.luffy on logout
+            # 1. enabled=False -> restores previous wallpaper even if Plasma flushed org.ascii.wallpaper on logout
             pref_file.write_text(json.dumps({"version": 1, "enabled": False}), encoding="utf-8")
             args = mod.build_parser().parse_args(
                 ["apply-login-policy", "--pref-file", str(pref_file), "--state-file", str(state_file), "--timeout", "1"]
@@ -437,7 +437,7 @@ class Phase3BUninstallAndInstallTests(unittest.TestCase):
         verification_stays_active: bool = False,
         missing_qdbus6: bool = False,
         plugin_installed: bool = True,
-        active_plugin: str = "org.ascii.luffy",
+        active_plugin: str = "org.ascii.wallpaper",
         user_modified_env: bool = False,
         user_modified_config: bool = True,
         wrong_qml_marker: bool = False,
@@ -486,14 +486,14 @@ exit 0
         )
 
         # Project-installed files in fake HOME
-        qml_dir = home / ".local/lib/qt6/qml/org/ascii/luffy"
+        qml_dir = home / ".local/lib/qt6/qml/org/ascii/wallpaper"
         if plugin_installed:
             qml_dir.mkdir(parents=True, exist_ok=True)
             (qml_dir / "qmldir").write_text(
-                "module org.unrelated.other\n" if wrong_qml_marker else "module org.ascii.luffy\n",
+                "module org.unrelated.other\n" if wrong_qml_marker else "module org.ascii.wallpaper\n",
                 encoding="utf-8",
             )
-            (qml_dir / "libasciiluffyplugin.so").write_text("elf", encoding="utf-8")
+            (qml_dir / "libasciiwallpaperplugin.so").write_text("elf", encoding="utf-8")
 
         host_bin = home / ".local/bin/ascii-wallpaper-host"
         host_bin.parent.mkdir(parents=True, exist_ok=True)
@@ -578,8 +578,8 @@ exit 0
 
         data_dir = home / ".local/share/ascii-wallpaper"
         data_dir.mkdir(parents=True, exist_ok=True)
-        video_symlink = data_dir / "luffy-h264.mp4"
-        video_symlink.symlink_to(REPO_ROOT / "assets/luffy-h264.mp4")
+        video_symlink = data_dir / "Samurai_ascii.mp4"
+        video_symlink.symlink_to(REPO_ROOT / "assets/Samurai_ascii.mp4")
         user_video = data_dir / "my-other-video.mp4"
         user_video.write_text("user data", encoding="utf-8")
 
@@ -680,7 +680,7 @@ exit 0
                 paths = self._setup_fake_home(home, stub_bin)
 
                 managed_dirs = {
-                    "plasma_package": home / ".local/share/plasma/wallpapers/org.ascii.luffy",
+                    "plasma_package": home / ".local/share/plasma/wallpapers/org.ascii.wallpaper",
                     "qml": paths["qml_dir"],
                     "data": paths["video_symlink"].parent,
                     "cache": paths["atlas_file"].parent,
@@ -817,11 +817,11 @@ exit 0
             )
 
             package_dir = (
-                home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+                home / ".local/share/plasma/wallpapers/org.ascii.wallpaper"
             )
             package_dir.mkdir(parents=True)
             (package_dir / "metadata.json").write_text(
-                '{"KPlugin":{"Id":"org.ascii.luffy"}}',
+                '{"KPlugin":{"Id":"org.ascii.wallpaper"}}',
                 encoding="utf-8",
             )
 
@@ -961,7 +961,7 @@ exit 0
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "preserve me")
             self.assertTrue(paths["qml_dir"].exists())
             self.assertFalse((paths["qml_dir"] / "qmldir").exists())
-            self.assertFalse((paths["qml_dir"] / "libasciiluffyplugin.so").exists())
+            self.assertFalse((paths["qml_dir"] / "libasciiwallpaperplugin.so").exists())
 
     def test_full_cleanup_preserves_partial_or_wrongly_typed_config(self) -> None:
         invalid_configs = (
@@ -1007,8 +1007,7 @@ exit 0
 
 
     def test_full_cleanup_removes_cache_symlink_backup_but_preserves_user_config(self) -> None:
-        if not (REPO_ROOT / "assets/luffy-h264.mp4").is_file():
-            self.skipTest("Bundled video asset is not present in this source-only checkout.")
+        has_samurai = (REPO_ROOT / "assets/Samurai_ascii.mp4").is_file()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
@@ -1023,11 +1022,12 @@ exit 0
             self.assertFalse(paths["cli_link"].exists())
             self.assertFalse(paths["env_file"].exists())
             self.assertFalse(paths["atlas_file"].exists())
-            self.assertFalse(paths["video_symlink"].exists())
             self.assertFalse(paths["state_file"].exists())
 
-            # Real repo asset was NOT harmed
-            self.assertTrue((REPO_ROOT / "assets/luffy-h264.mp4").exists())
+            if has_samurai:
+                self.assertFalse(paths["video_symlink"].exists())
+                # Real repo asset was NOT harmed
+                self.assertTrue((REPO_ROOT / "assets/Samurai_ascii.mp4").exists())
             # User-modified config, user video data, and unrelated entries remain intact
             self.assertTrue(paths["config_file"].exists())
             self.assertTrue(paths["user_video"].exists())
@@ -1047,6 +1047,108 @@ exit 0
             self.assertTrue(paths["systemd_unit"].exists())
             self.assertTrue(paths["xdg_entry"].exists())
 
+            # Repeated uninstall remains safe and idempotent when config is missing.
+            proc_again = self._run_uninstall(home, stub_bin, "--full-cleanup")
+            self.assertEqual(proc_again.returncode, 0, proc_again.stderr)
+            self.assertFalse(paths["config_file"].exists())
+
+    def test_full_cleanup_config_schema_matrix(self) -> None:
+        current_defaults = {
+            "VideoPath": "",
+            "CharSize": 9,
+            "Density": 1.0,
+            "Contrast": 1.15,
+            "Brightness": 0.0,
+            "Gamma": 1.0,
+            "EdgeBoost": 0.45,
+            "Scanlines": False,
+            "ScanlineIntensity": 0.25,
+            "RampPreset": "anime",
+            "CustomChars": " .:-=+*#%@",
+            "FontFamily": "Hack",
+            "RenderQuality": 2,
+            "FitMode": 0,
+            "PlaybackRate": 1.0,
+            "Paused": False,
+            "Loop": True,
+            "Volume": 0.7,
+            "Muted": True,
+            "TransitionsEnabled": True,
+            "TransitionDurationMs": 1500,
+            "TransitionMode": "shuffle",
+            "TransitionSelectedId": 0,
+            "TransitionIntensity": 1.0,
+            "TransitionEasing": "InOutCubic",
+            "TransitionQuality": 1,
+            "TransitionDisabledIds": "",
+            "TransitionOnStartup": True,
+            "TransitionOnManual": True,
+            "TransitionRepeatPolicy": "avoid_previous",
+            "TransitionDirection": "forward",
+            "TransitionDelayMs": 0,
+            "TransitionSpeed": 1.0,
+            "TransitionStrength": 1.0,
+            "TransitionBackgroundFade": 0.0,
+            "TransitionEdgeSoftness": 0.5,
+            "TransitionNoiseIntensity": 1.0,
+            "TransitionDistortion": 1.0,
+            "TransitionZoomIntensity": 1.0,
+            "TransitionMovementIntensity": 1.0,
+            "TransitionColorBlend": 1.0,
+            "TransitionParticleDensity": 1.0,
+            "TransitionWaveFrequency": 1.0,
+            "TransitionQualityMode": "manual",
+            "TransitionRestrictExpensive": False,
+            "TransitionActivePreset": "Cinematic",
+            "TransitionCustomPresetsJson": "{}",
+            "ApplyReason": "",
+            "ApplySeq": 0,
+        }
+        qt_serialized_defaults = dict(current_defaults)
+        qt_serialized_defaults["Density"] = 1
+        qt_serialized_defaults["Brightness"] = 0
+        qt_serialized_defaults["TransitionIntensity"] = 1
+
+        cases = [
+            ("current_pristine_defaults", json.dumps(current_defaults), False),
+            ("qt_serialized_pristine_defaults", json.dumps(qt_serialized_defaults), False),
+            (
+                "modified_brightness",
+                json.dumps({**current_defaults, "Brightness": 0.2}),
+                True,
+            ),
+            (
+                "modified_transition_duration",
+                json.dumps({**current_defaults, "TransitionDurationMs": 2200}),
+                True,
+            ),
+            (
+                "custom_video_path",
+                json.dumps({**current_defaults, "VideoPath": "/home/user/Videos/custom.mp4"}),
+                True,
+            ),
+            (
+                "unknown_user_key",
+                json.dumps({**current_defaults, "UserCustomNote": "keep"}),
+                True,
+            ),
+            ("malformed_json", "{not-valid-json", True),
+        ]
+
+        for label, raw_content, should_preserve in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                home = root / "home"
+                stub_bin = root / "bin"
+                paths = self._setup_fake_home(
+                    home, stub_bin, user_modified_config=False
+                )
+                paths["config_file"].write_text(raw_content, encoding="utf-8")
+
+                proc = self._run_uninstall(home, stub_bin, "--full-cleanup")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(paths["config_file"].exists(), should_preserve)
+
     def test_install_merge_colon_path_preserves_spaces_and_deduplicates(self) -> None:
         install_src = (SCRIPTS_DIR / "install.sh").read_text(encoding="utf-8")
         start = install_src.index("merge_colon_path() {")
@@ -1064,7 +1166,7 @@ merge_colon_path "/home/user/.local/lib/qt6/qml" "/opt/My QML Plugins/qt6:/usr/l
             "/home/user/.local/lib/qt6/qml:/opt/My QML Plugins/qt6:/usr/lib/qt6/qml:/srv/With Spaces/qml",
         )
 
-    def test_install_rollback_removes_generated_reference_before_mutations(self) -> None:
+    def test_install_rollback_preserves_repository_reference_png(self) -> None:
         install_src = (SCRIPTS_DIR / "install.sh").read_text(encoding="utf-8")
         start = install_src.index("rollback_install() {")
         end = install_src.index("\ncleanup_on_exit() {", start)
@@ -1075,23 +1177,22 @@ merge_colon_path "/home/user/.local/lib/qt6/qml" "/opt/My QML Plugins/qt6:/usr/l
             assets = project / "assets"
             assets.mkdir(parents=True)
             reference = assets / "reference.png"
-            reference.write_bytes(b"generated preview")
+            reference.write_bytes(b"tracked reference artwork")
 
             script = f"""
 set -euo pipefail
 INSTALL_COMPLETE=0
 ROLLBACK_DONE=0
 MUTATIONS_STARTED=0
-CREATED_REFERENCE_PNG=1
 PROJECT_DIR={str(project)!r}
 {func_def}
 rollback_install
-[[ ! -e "$PROJECT_DIR/assets/reference.png" ]]
-echo ROLLBACK_OK
+[[ -f "$PROJECT_DIR/assets/reference.png" ]]
+echo ROLLBACK_PRESERVED_OK
 """
             proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-            self.assertEqual(proc.stdout.strip(), "ROLLBACK_OK")
-            self.assertFalse(reference.exists())
+            self.assertEqual(proc.stdout.strip(), "ROLLBACK_PRESERVED_OK")
+            self.assertTrue(reference.exists())
 
     def test_install_env_has_colon_entry_recognizes_colon_segments_not_prefixes(self) -> None:
         install_src = (SCRIPTS_DIR / "install.sh").read_text(encoding="utf-8")
@@ -1143,7 +1244,7 @@ set -euo pipefail
 fail() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 HOME="{home}"
 {func_def}
-assert_safe_under_home "{home}/.local/lib/qt6/qml/org/ascii/luffy"
+assert_safe_under_home "{home}/.local/lib/qt6/qml/org/ascii/wallpaper"
 """
             bad_proc = subprocess.run(["bash", "-c", script_sym], capture_output=True, text=True, check=False)
             self.assertNotEqual(bad_proc.returncode, 0)
@@ -1409,10 +1510,10 @@ import os, pathlib, sys
 args = sys.argv[1:]
 home = pathlib.Path(os.environ["HOME"])
 if "--install" in args:
-    qml_dir = home / ".local/lib/qt6/qml/org/ascii/luffy"
+    qml_dir = home / ".local/lib/qt6/qml/org/ascii/wallpaper"
     qml_dir.mkdir(parents=True, exist_ok=True)
-    (qml_dir / "qmldir").write_text("module org.ascii.luffy\\n", encoding="utf-8")
-    (qml_dir / "libasciiluffypluginplugin.so").write_text("elf\\n", encoding="utf-8")
+    (qml_dir / "qmldir").write_text("module org.ascii.wallpaper\\n", encoding="utf-8")
+    (qml_dir / "libasciiwallpaperpluginplugin.so").write_text("elf\\n", encoding="utf-8")
     host_bin = home / ".local/bin/ascii-wallpaper-host"
     host_bin.parent.mkdir(parents=True, exist_ok=True)
     host_bin.write_text("#!/usr/bin/env sh\\nexit 0\\n", encoding="utf-8")
@@ -1428,24 +1529,29 @@ log_file = pathlib.Path({str(kpkg_log)!r})
 with log_file.open("a", encoding="utf-8") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 home = pathlib.Path(os.environ["HOME"])
-pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.wallpaper"
 args = sys.argv[1:]
 if "--show" in args:
-    meta = pkg_dir / "metadata.json"
-    sys.exit(0 if meta.is_file() and "org.ascii.luffy" in meta.read_text(encoding="utf-8") else 1)
+    show_idx = args.index("--show")
+    req_id = args[show_idx + 1] if show_idx + 1 < len(args) else "org.ascii.wallpaper"
+    target_dir = home / ".local/share/plasma/wallpapers" / req_id
+    meta = target_dir / "metadata.json"
+    sys.exit(0 if meta.is_file() and req_id in meta.read_text(encoding="utf-8") else 1)
 if "--install" in args or "--upgrade" in args:
     pkg_dir.mkdir(parents=True, exist_ok=True)
-    (pkg_dir / "metadata.json").write_text('{{"KPlugin": {{"Id": "org.ascii.luffy"}}}}\\n', encoding="utf-8")
+    (pkg_dir / "metadata.json").write_text('{{"KPlugin": {{"Id": "org.ascii.wallpaper"}}}}\\n', encoding="utf-8")
     shaders = pkg_dir / "contents/shaders"
     shaders.mkdir(parents=True, exist_ok=True)
     (shaders / "ascii.frag.qsb").write_text("qsb\\n", encoding="utf-8")
     sys.exit(0)
 if "--list" in args:
     if pkg_dir.exists():
-        print("org.ascii.luffy")
+        print("org.ascii.wallpaper")
     sys.exit(0)
 if "--remove" in args:
-    shutil.rmtree(pkg_dir, ignore_errors=True)
+    rem_idx = args.index("--remove")
+    rem_id = args[rem_idx + 1] if rem_idx + 1 < len(args) else "org.ascii.wallpaper"
+    shutil.rmtree(home / ".local/share/plasma/wallpapers" / rem_id, ignore_errors=True)
     sys.exit(0)
 sys.exit(0)
 """,
@@ -1539,11 +1645,11 @@ if "JSON.stringify" in script:
     cur = state.read_text(encoding="utf-8").strip() if state.exists() else "org.kde.image"
     print(json.dumps([{{"id": 213, "screen": 0, "wallpaperPlugin": cur, "general": {{}}}}]))
     sys.exit(0)
-if {"True" if activate_fails else "False"} and "org.ascii.luffy" in script:
+if {"True" if activate_fails else "False"} and "org.ascii.wallpaper" in script:
     print("simulated activation failure", file=sys.stderr)
     sys.exit(1)
-if "org.ascii.luffy" in script:
-    state.write_text("org.ascii.luffy", encoding="utf-8")
+if "org.ascii.wallpaper" in script:
+    state.write_text("org.ascii.wallpaper", encoding="utf-8")
 sys.exit(0)
 """,
             ),
@@ -1647,7 +1753,7 @@ sys.exit(0)
             stub_bin = root / "bin"
             custom_target = root / "custom-user-video.mp4"
             custom_target.write_bytes(b"user-video")
-            video_link = home / ".local/share/ascii-wallpaper/luffy-h264.mp4"
+            video_link = home / ".local/share/ascii-wallpaper/Samurai_ascii.mp4"
             video_link.parent.mkdir(parents=True, exist_ok=True)
             video_link.symlink_to(custom_target)
 
@@ -1665,7 +1771,8 @@ sys.exit(0)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue(video_link.is_symlink())
             self.assertEqual(video_link.resolve(), custom_target.resolve())
-            self.assertIn("Preserving existing user symlink", proc.stderr)
+            if (REPO_ROOT / "assets/Samurai_ascii.mp4").is_file():
+                self.assertIn("Preserving existing user symlink", proc.stderr)
 
         # 2. Failed activation triggers clean rollback of env, manifest, binary, qml dir, kpackage
         with tempfile.TemporaryDirectory() as tmp:
@@ -1676,7 +1783,7 @@ sys.exit(0)
             env_file.parent.mkdir(parents=True, exist_ok=True)
             env_file.write_text("#!/bin/sh\nexport USER_KEEP=1\n", encoding="utf-8")
 
-            user_data_file = home / ".local/share/ascii-wallpaper/luffy-h264.mp4"
+            user_data_file = home / ".local/share/ascii-wallpaper/Samurai_ascii.mp4"
             user_data_file.parent.mkdir(parents=True, exist_ok=True)
             user_data_file.write_bytes(b"user-owned-regular-file")
 
@@ -1705,10 +1812,10 @@ sys.exit(0)
 
             # Newly installed artifacts removed cleanly
             self.assertFalse((home / ".local/bin/ascii-wallpaper-host").exists())
-            self.assertFalse((home / ".local/lib/qt6/qml/org/ascii/luffy").exists())
+            self.assertFalse((home / ".local/lib/qt6/qml/org/ascii/wallpaper").exists())
             self.assertFalse((home / ".local/state/ascii-wallpaper/install-manifest.json").exists())
-            self.assertFalse((home / ".local/share/plasma/wallpapers/org.ascii.luffy").exists())
-            self.assertIn("--remove org.ascii.luffy", kpkg_log.read_text(encoding="utf-8"))
+            self.assertFalse((home / ".local/share/plasma/wallpapers/org.ascii.wallpaper").exists())
+            self.assertIn("--remove org.ascii.wallpaper", kpkg_log.read_text(encoding="utf-8"))
 
 
     @unittest.skipUnless(
@@ -1788,7 +1895,11 @@ sys.exit(0)
             )
             self.assertEqual(proc1.returncode, 0, proc1.stderr)
             self.assertTrue((home / ".local/bin/ascii-wallpaper-host").is_file())
-            self.assertTrue((home / ".local/share/ascii-wallpaper/luffy-h264.mp4").is_symlink())
+            if (REPO_ROOT / "assets/Samurai_ascii.mp4").is_file():
+                self.assertTrue((home / ".local/share/ascii-wallpaper/Samurai_ascii.mp4").is_symlink())
+            else:
+                self.assertFalse((home / ".local/share/ascii-wallpaper/Samurai_ascii.mp4").exists())
+                self.assertIn("First run: select your own MP4", proc1.stdout)
             self.assertTrue((home / ".local/state/ascii-wallpaper/install-manifest.json").is_file())
             self.assertGreaterEqual(len(spawned_pids), 2)
             for pid in spawned_pids:
@@ -1825,7 +1936,7 @@ sys.exit(0)
             root = Path(tmp)
             home = root / "home"
             stub_bin = root / "bin"
-            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.wallpaper"
             pkg_dir.mkdir(parents=True, exist_ok=True)
             (pkg_dir / "partial-leftover.tmp").write_text("partial", encoding="utf-8")
 
@@ -1849,7 +1960,7 @@ sys.exit(0)
             root = Path(tmp)
             home = root / "home"
             stub_bin = root / "bin"
-            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.luffy"
+            pkg_dir = home / ".local/share/plasma/wallpapers/org.ascii.wallpaper"
             pkg_dir.mkdir(parents=True, exist_ok=True)
             (pkg_dir / "metadata.json").write_text('{"KPlugin":{"Id":"org.other.foreign"}}', encoding="utf-8")
 
@@ -1865,7 +1976,7 @@ sys.exit(0)
                 activate_fails=False,
             )
             self.assertNotEqual(proc_foreign.returncode, 0)
-            self.assertIn("not recognized as org.ascii.luffy", proc_foreign.stderr)
+            self.assertIn("not recognized as org.ascii.wallpaper", proc_foreign.stderr)
             self.assertIn("org.other.foreign", (pkg_dir / "metadata.json").read_text(encoding="utf-8"))
 
     def test_partial_uninstall_recovery_cleans_remaining_artifacts_and_temp_files(self) -> None:
@@ -1882,8 +1993,8 @@ sys.exit(0)
             )
             # Re-create QML dir & leftover interrupted install temp file
             paths["qml_dir"].mkdir(parents=True, exist_ok=True)
-            (paths["qml_dir"] / "qmldir").write_text("module org.ascii.luffy\n", encoding="utf-8")
-            (paths["qml_dir"] / "libasciiluffypluginplugin.so").write_text("elf\n", encoding="utf-8")
+            (paths["qml_dir"] / "qmldir").write_text("module org.ascii.wallpaper\n", encoding="utf-8")
+            (paths["qml_dir"] / "libasciiwallpaperpluginplugin.so").write_text("elf\n", encoding="utf-8")
             leftover_tmp = paths["manifest_file"].parent / ".install-manifest.json.abc123.tmp"
             leftover_tmp.write_text("partial", encoding="utf-8")
 

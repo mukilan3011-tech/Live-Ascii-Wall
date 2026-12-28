@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import QtMultimedia
-import org.ascii.luffy 1.0
+import org.ascii.wallpaper 1.0
 
 Item {
     id: root
@@ -31,6 +31,53 @@ Item {
     property bool bridgeHost: true
     property bool syncBridgeConfig: false
     property real devicePixelRatioOverride: 0.0
+    property bool transitionsAllowed: false
+    property bool transitionsEnabled: true
+    property int transitionDurationMs: 1500
+    property string transitionMode: "shuffle"
+    property int transitionSelectedId: 0
+    property real transitionIntensity: 1.0
+    property string transitionEasing: "InOutCubic"
+    property int transitionQuality: 1
+    property string transitionDisabledIds: ""
+    property bool transitionOnStartup: true
+    property bool transitionOnManual: true
+    property string transitionRepeatPolicy: "avoid_previous"
+    property string transitionDirection: "forward"
+    property int transitionDelayMs: 0
+    property real transitionSpeed: 1.0
+    property real transitionStrength: 1.0
+    property real transitionBackgroundFade: 0.0
+    property real transitionEdgeSoftness: 0.5
+    property real transitionNoiseIntensity: 1.0
+    property real transitionDistortion: 1.0
+    property real transitionZoomIntensity: 1.0
+    property real transitionMovementIntensity: 1.0
+    property real transitionColorBlend: 1.0
+    property real transitionParticleDensity: 1.0
+    property real transitionWaveFrequency: 1.0
+    property string transitionQualityMode: "manual"
+    property bool transitionRestrictExpensive: false
+    property string applyReason: ""
+    property int applySeq: 0
+
+    // Transition runtime state (active only on desktop surfaces when manually applied)
+    property bool startupComplete: false
+    property int lastHandledApplySeq: 0
+    property string transitionPhase: "idle" // "idle" | "capturing_old" | "preparing_new" | "capturing_new" | "animating"
+    property int activeTransitionId: -1
+    property bool activeTransitionReverse: false
+    property string lastTransitionName: ""
+    property real transitionProgress: 0.0
+    property real transitionSeed: 0.0
+    property int transitionCount: 0
+    property string committedVideoPath: ""
+    property var committedPlaybackSnapshot: ({})
+    property url pendingTransitionUrl: ""
+    property bool oldCaptureReady: false
+    property bool newCaptureReady: false
+    // Test-only opt-in for headless software backends where ShaderEffectSource never renders RHI textures
+    property bool allowSoftwareCaptureFallbackForTesting: false
 
     // Active generation-scoped pipeline (MediaPlayer + VideoOutput + QVideoSink)
     property var activePipeline: null
@@ -83,6 +130,7 @@ Item {
     property int activeFrameSeq: -1
     property string pendingVideoUrlStr: ""
     property bool hasDecodedFrame: false
+    property bool surfaceDestroyed: false
     readonly property bool hasValidFrame: activePipeline !== null
         && hasDecodedFrame
         && activeFrameSeq === videoSwitchSeq
@@ -124,6 +172,34 @@ Item {
         if (cfg.Loop !== undefined) loopPlayback = (cfg.Loop === true || cfg.Loop === "true")
         if (cfg.Volume !== undefined) volume = Number(cfg.Volume)
         if (cfg.Muted !== undefined) muted = (cfg.Muted === true || cfg.Muted === "true")
+        if (cfg.TransitionsEnabled !== undefined) transitionsEnabled = (cfg.TransitionsEnabled === true || cfg.TransitionsEnabled === "true")
+        if (cfg.TransitionDurationMs !== undefined) transitionDurationMs = Number(cfg.TransitionDurationMs)
+        if (cfg.TransitionMode !== undefined && String(cfg.TransitionMode).length > 0) transitionMode = String(cfg.TransitionMode)
+        if (cfg.TransitionSelectedId !== undefined) transitionSelectedId = Number(cfg.TransitionSelectedId)
+        if (cfg.TransitionIntensity !== undefined) transitionIntensity = Number(cfg.TransitionIntensity)
+        if (cfg.TransitionEasing !== undefined && String(cfg.TransitionEasing).length > 0) transitionEasing = String(cfg.TransitionEasing)
+        if (cfg.TransitionQuality !== undefined) transitionQuality = Number(cfg.TransitionQuality)
+        if (cfg.TransitionDisabledIds !== undefined) transitionDisabledIds = String(cfg.TransitionDisabledIds)
+        if (cfg.TransitionOnStartup !== undefined) transitionOnStartup = (cfg.TransitionOnStartup === true || cfg.TransitionOnStartup === "true")
+        if (cfg.TransitionOnManual !== undefined) transitionOnManual = (cfg.TransitionOnManual === true || cfg.TransitionOnManual === "true")
+        if (cfg.TransitionRepeatPolicy !== undefined && String(cfg.TransitionRepeatPolicy).length > 0) transitionRepeatPolicy = String(cfg.TransitionRepeatPolicy)
+        if (cfg.TransitionDirection !== undefined && String(cfg.TransitionDirection).length > 0) transitionDirection = String(cfg.TransitionDirection)
+        if (cfg.TransitionDelayMs !== undefined) transitionDelayMs = Number(cfg.TransitionDelayMs)
+        if (cfg.TransitionSpeed !== undefined) transitionSpeed = Number(cfg.TransitionSpeed)
+        if (cfg.TransitionStrength !== undefined) transitionStrength = Number(cfg.TransitionStrength)
+        if (cfg.TransitionBackgroundFade !== undefined) transitionBackgroundFade = Number(cfg.TransitionBackgroundFade)
+        if (cfg.TransitionEdgeSoftness !== undefined) transitionEdgeSoftness = Number(cfg.TransitionEdgeSoftness)
+        if (cfg.TransitionNoiseIntensity !== undefined) transitionNoiseIntensity = Number(cfg.TransitionNoiseIntensity)
+        if (cfg.TransitionDistortion !== undefined) transitionDistortion = Number(cfg.TransitionDistortion)
+        if (cfg.TransitionZoomIntensity !== undefined) transitionZoomIntensity = Number(cfg.TransitionZoomIntensity)
+        if (cfg.TransitionMovementIntensity !== undefined) transitionMovementIntensity = Number(cfg.TransitionMovementIntensity)
+        if (cfg.TransitionColorBlend !== undefined) transitionColorBlend = Number(cfg.TransitionColorBlend)
+        if (cfg.TransitionParticleDensity !== undefined) transitionParticleDensity = Number(cfg.TransitionParticleDensity)
+        if (cfg.TransitionWaveFrequency !== undefined) transitionWaveFrequency = Number(cfg.TransitionWaveFrequency)
+        if (cfg.TransitionQualityMode !== undefined && String(cfg.TransitionQualityMode).length > 0) transitionQualityMode = String(cfg.TransitionQualityMode)
+        if (cfg.TransitionRestrictExpensive !== undefined) transitionRestrictExpensive = (cfg.TransitionRestrictExpensive === true || cfg.TransitionRestrictExpensive === "true")
+        if (cfg.ApplyReason !== undefined) applyReason = String(cfg.ApplyReason)
+        if (cfg.ApplySeq !== undefined) applySeq = Number(cfg.ApplySeq)
     }
 
     function retirePipeline(pipe) {
@@ -145,6 +221,9 @@ Item {
     }
 
     function spawnPipeline(seq, nextUrl) {
+        if (root.surfaceDestroyed || !pipelineHost) {
+            return
+        }
         const nextStr = nextUrl.toString()
         if (seq !== root.videoSwitchSeq || root.pendingVideoUrlStr !== nextStr) {
             return
@@ -173,6 +252,7 @@ Item {
         root.activePipeline = pipe
         root.activeVideoUrl = nextUrl
         pipe.targetUrl = nextUrl
+        console.info("org.ascii.wallpaper spawnPipeline: gen=" + seq + " url=" + nextStr)
         root.publishTelemetry()
     }
 
@@ -193,6 +273,9 @@ Item {
     }
 
     function beginVideoSwitch(nextUrl) {
+        if (surfaceDestroyed) {
+            return
+        }
         const nextStr = nextUrl.toString()
         videoSwitchSeq += 1
         const seq = videoSwitchSeq
@@ -213,9 +296,263 @@ Item {
         activeVideoUrl = ""
 
         // Defer creating the new decoder so rapid A -> B -> C switches only allocate C
+        const surface = root
         Qt.callLater(function() {
-            root.spawnPipeline(seq, nextUrl)
+            if (!surface || surface.surfaceDestroyed || seq !== surface.videoSwitchSeq) {
+                return
+            }
+            surface.spawnPipeline(seq, nextUrl)
         })
+    }
+
+    function capturePlaybackSnapshot() {
+        return {
+            playbackRate: root.playbackRate,
+            paused: root.paused,
+            livePaused: root.livePaused,
+            loopPlayback: root.loopPlayback,
+            liveLoop: root.liveLoop,
+            volume: root.volume,
+            liveVolume: root.liveVolume,
+            muted: root.muted,
+            liveMuted: root.liveMuted,
+            explicitStopped: root.explicitStopped
+        }
+    }
+
+    function restorePlaybackSnapshot(snap) {
+        if (!snap) return
+        if (snap.playbackRate !== undefined) root.playbackRate = Number(snap.playbackRate)
+        if (snap.paused !== undefined) root.paused = Boolean(snap.paused)
+        if (snap.livePaused !== undefined) root.livePaused = Boolean(snap.livePaused)
+        if (snap.loopPlayback !== undefined) root.loopPlayback = Boolean(snap.loopPlayback)
+        if (snap.liveLoop !== undefined) root.liveLoop = Boolean(snap.liveLoop)
+        if (snap.volume !== undefined) root.volume = Number(snap.volume)
+        if (snap.liveVolume !== undefined) root.liveVolume = Number(snap.liveVolume)
+        if (snap.muted !== undefined) root.muted = Boolean(snap.muted)
+        if (snap.liveMuted !== undefined) root.liveMuted = Boolean(snap.liveMuted)
+        if (snap.explicitStopped !== undefined) root.explicitStopped = Boolean(snap.explicitStopped)
+    }
+
+    function completeTransition() {
+        transitionAnim.stop()
+        transitionDelayTimer.stop()
+        transitionSafetyTimer.stop()
+        oldCaptureTimeoutTimer.stop()
+        newCaptureTimeoutTimer.stop()
+        testCaptureFallbackTimer.stop()
+        transitionPhase = "idle"
+        transitionProgress = 0.0
+        activeTransitionReverse = false
+        oldCaptureReady = false
+        newCaptureReady = false
+        pendingTransitionUrl = ""
+        oldAsciiCapture.sourceItem = null
+        newAsciiCapture.sourceItem = null
+        newAsciiCapture.live = false
+    }
+
+    function startTransitionAnimation() {
+        const delay = Math.max(0, Math.min(1500, Math.round(Number(root.transitionDelayMs || 0))))
+        if (delay > 0) {
+            transitionDelayTimer.interval = delay
+            transitionDelayTimer.restart()
+        } else {
+            transitionAnim.restart()
+        }
+    }
+
+    function finishOldCaptureAndSwitch() {
+        oldCaptureTimeoutTimer.stop()
+        testCaptureFallbackTimer.stop()
+        if (surfaceDestroyed) return
+        if (transitionPhase === "capturing_preview") {
+            oldCaptureReady = true
+            newCaptureReady = true
+            newAsciiCapture.sourceItem = asciiShader
+            newAsciiCapture.live = true
+            transitionPhase = "animating_preview"
+            transitionCount += 1
+            transitionSafetyTimer.restart()
+            startTransitionAnimation()
+            return
+        }
+        if (transitionPhase !== "capturing_old") return
+        oldCaptureReady = true
+        const nextUrl = pendingTransitionUrl
+        if (nextUrl.toString().length === 0) {
+            completeTransition()
+            return
+        }
+        console.info("org.ascii.wallpaper finishOldCaptureAndSwitch: phase=preparing_new url=" + nextUrl.toString())
+        transitionPhase = "preparing_new"
+        beginVideoSwitch(nextUrl)
+    }
+
+    function finishNewCaptureAndAnimate() {
+        newCaptureTimeoutTimer.stop()
+        testCaptureFallbackTimer.stop()
+        if (surfaceDestroyed || transitionPhase !== "capturing_new") return
+        newCaptureReady = true
+        newAsciiCapture.live = true
+        transitionPhase = "animating"
+        transitionCount += 1
+        console.info("org.ascii.wallpaper finishNewCaptureAndAnimate: effect=" + lastTransitionName + " id=" + activeTransitionId)
+        transitionSafetyTimer.restart()
+        startTransitionAnimation()
+    }
+
+    function handleCaptureTimeout(stage) {
+        if (surfaceDestroyed || transitionPhase === "idle") return
+        if (stage === "capturing_old" && transitionPhase === "capturing_old") {
+            // Old capture timed out before tearing down the old pipeline:
+            // fall back to instant switch so the user's Applied wallpaper still takes effect.
+            const nextUrl = pendingTransitionUrl
+            console.warn("org.ascii.wallpaper capturing_old timed out; falling back to instant switch url=" + nextUrl.toString())
+            completeTransition()
+            if (nextUrl.toString().length > 0) {
+                beginVideoSwitch(nextUrl)
+            }
+            publishTelemetry()
+            return
+        }
+        if (stage === "capturing_new" && transitionPhase === "capturing_new") {
+            // New video already has a valid decoded frame, so fall back to instant reveal and commit it.
+            if (hasValidFrame) {
+                completeTransition()
+                if (activeVideoPathStr.length > 0) {
+                    committedVideoPath = activeVideoPathStr
+                    committedPlaybackSnapshot = capturePlaybackSnapshot()
+                }
+                publishTelemetry()
+                return
+            }
+        }
+        handleTransitionTimeout()
+    }
+
+    function handleTransitionTimeout() {
+        if (surfaceDestroyed || transitionPhase === "idle") return
+        const wasCapturingOld = (transitionPhase === "capturing_old")
+        const wasPreparingNew = (transitionPhase === "preparing_new")
+        const fallbackPath = committedVideoPath
+        const fallbackSnap = committedPlaybackSnapshot
+        const newReady = !wasCapturingOld && !wasPreparingNew && hasValidFrame && activeVideoPathStr.length > 0
+        completeTransition()
+        if (wasCapturingOld && fallbackPath.length > 0) {
+            restorePlaybackSnapshot(fallbackSnap)
+            const checkOld = atlas.validateVideo(fallbackPath)
+            if (checkOld.valid) {
+                activeVideoPathStr = checkOld.path
+                probedVideoW = checkOld.width
+                probedVideoH = checkOld.height
+            }
+        } else if (newReady) {
+            // Instant reveal of already-valid new wallpaper: commit its path and playback snapshot.
+            committedVideoPath = activeVideoPathStr
+            committedPlaybackSnapshot = capturePlaybackSnapshot()
+        } else if (fallbackPath.length > 0) {
+            restorePlaybackSnapshot(fallbackSnap)
+            const check = atlas.validateVideo(fallbackPath)
+            if (check.valid) {
+                activeVideoPathStr = check.path
+                probedVideoW = check.width
+                probedVideoH = check.height
+                beginVideoSwitch(check.url)
+            }
+        }
+        publishTelemetry()
+    }
+
+    function previewTransition(effectId) {
+        if (!hasValidFrame || !asciiShader.visible || root.width <= 0 || root.height <= 0) {
+            return false
+        }
+        if (!transitionEngine.hasEffect(effectId)) {
+            return false
+        }
+        if (transitionPhase !== "idle") {
+            completeTransition()
+        }
+        const info = transitionEngine.effectInfo(effectId)
+        activeTransitionId = effectId
+        activeTransitionReverse = transitionEngine.resolveReverseForEffect(effectId)
+        lastTransitionName = info.name || ""
+        transitionSeed = Math.random() * 100.0
+        transitionProgress = 0.0
+        oldCaptureReady = false
+        newCaptureReady = false
+        transitionPhase = "capturing_preview"
+        transitionSafetyTimer.restart()
+
+        oldAsciiCapture.sourceItem = asciiShader
+        oldAsciiCapture.scheduleUpdate()
+        oldCaptureTimeoutTimer.restart()
+        if (allowSoftwareCaptureFallbackForTesting) {
+            testCaptureFallbackTimer.restart()
+        }
+        return true
+    }
+
+    function beginManualTransition(nextUrl, nextPath, probedW, probedH) {
+        const effId = transitionEngine.nextTransition()
+        if (effId < 0 || root.width <= 0 || root.height <= 0) {
+            completeTransition()
+            beginVideoSwitch(nextUrl)
+            activeVideoPathStr = nextPath
+            probedVideoW = probedW
+            probedVideoH = probedH
+            internalErrorText = ""
+            explicitStopped = false
+            return
+        }
+
+        // If already capturing_old, keep existing oldAsciiCapture & old pipeline alive and retarget latest Apply
+        if (transitionPhase === "capturing_old" && oldAsciiCapture.sourceItem === asciiShader) {
+            pendingTransitionUrl = nextUrl
+            activeVideoPathStr = nextPath
+            probedVideoW = probedW
+            probedVideoH = probedH
+            internalErrorText = ""
+            explicitStopped = false
+            transitionSafetyTimer.restart()
+            return
+        }
+
+        // If mid-prepare, capturing_new, or animating, clean up cleanly before starting new capture.
+        // Do NOT overwrite committedVideoPath or committedPlaybackSnapshot here; only valid rendered frames update them.
+        if (transitionPhase !== "idle") {
+            completeTransition()
+        } else if (hasValidFrame && activeVideoPathStr.length > 0) {
+            committedVideoPath = activeVideoPathStr
+            committedPlaybackSnapshot = capturePlaybackSnapshot()
+        }
+
+        activeTransitionId = effId
+        activeTransitionReverse = transitionEngine.resolveReverseForEffect(effId)
+        lastTransitionName = transitionEngine.lastEffectName
+        transitionSeed = Math.random() * 100.0
+        transitionProgress = 0.0
+        oldCaptureReady = false
+        newCaptureReady = false
+        pendingTransitionUrl = nextUrl
+        transitionPhase = "capturing_old"
+        transitionSafetyTimer.restart()
+
+        activeVideoPathStr = nextPath
+        probedVideoW = probedW
+        probedVideoH = probedH
+        internalErrorText = ""
+        explicitStopped = false
+
+        // Keep old pipeline alive until oldAsciiCapture.scheduledUpdateCompleted fires
+        console.info("org.ascii.wallpaper beginManualTransition: effect=" + lastTransitionName + " next=" + nextPath + " seq=" + videoSwitchSeq)
+        oldAsciiCapture.sourceItem = asciiShader
+        oldAsciiCapture.scheduleUpdate()
+        oldCaptureTimeoutTimer.restart()
+        if (allowSoftwareCaptureFallbackForTesting) {
+            testCaptureFallbackTimer.restart()
+        }
     }
 
     function loadConfiguredVideo() {
@@ -225,7 +562,25 @@ Item {
             if (defUrl.toString().length > 0) {
                 const info = atlas.validateVideo(defUrl.toString())
                 if (info.valid) {
-                    if (pendingVideoUrlStr !== defUrl.toString() || activePipeline === null || internalErrorText.length > 0) {
+                    const isSameTarget = pendingVideoUrlStr === defUrl.toString() && activePipeline !== null
+                    if (!isSameTarget) {
+                        const shouldTransition = root.transitionsAllowed
+                            && root.transitionsEnabled
+                            && root.transitionOnManual
+                            && root.startupComplete
+                            && root.applyReason === "manual"
+                            && root.applySeq > root.lastHandledApplySeq
+                            && root.hasValidFrame
+                            && asciiShader.visible
+                        if (shouldTransition) {
+                            root.lastHandledApplySeq = root.applySeq
+                            beginManualTransition(defUrl, info.path, info.width, info.height)
+                            publishTelemetry()
+                            return
+                        }
+                        if (root.applySeq > root.lastHandledApplySeq) {
+                            root.lastHandledApplySeq = root.applySeq
+                        }
                         beginVideoSwitch(defUrl)
                     }
                     activeVideoPathStr = info.path
@@ -236,17 +591,37 @@ Item {
                     return
                 }
             }
+            completeTransition()
             invalidateFrameState()
             activeVideoPathStr = ""
             isSwitchingVideo = false
-            internalErrorText = "Default video asset not found."
+            internalErrorText = "No video selected. Open Settings Studio (ascii-wallpaper settings) to choose an MP4."
             publishTelemetry()
             return
         }
 
         const check = atlas.validateVideo(raw)
         if (check.valid) {
-            if (pendingVideoUrlStr !== check.url.toString() || activePipeline === null) {
+            const isSameTarget = (pendingVideoUrlStr === check.url.toString() && activePipeline !== null)
+                || (transitionPhase === "capturing_old" && pendingTransitionUrl.toString() === check.url.toString())
+            if (!isSameTarget) {
+                const shouldTransition = root.transitionsAllowed
+                    && root.transitionsEnabled
+                    && root.transitionOnManual
+                    && root.startupComplete
+                    && root.applyReason === "manual"
+                    && root.applySeq > root.lastHandledApplySeq
+                    && root.hasValidFrame
+                    && asciiShader.visible
+                if (shouldTransition) {
+                    root.lastHandledApplySeq = root.applySeq
+                    beginManualTransition(check.url, check.path, check.width, check.height)
+                    publishTelemetry()
+                    return
+                }
+                if (root.applySeq > root.lastHandledApplySeq) {
+                    root.lastHandledApplySeq = root.applySeq
+                }
                 beginVideoSwitch(check.url)
             }
             activeVideoPathStr = check.path
@@ -260,12 +635,13 @@ Item {
                 && activeVideoPathStr.length > 0
                 && hasValidFrame
             if (!keepPlaying) {
+                completeTransition()
                 invalidateFrameState()
                 activeVideoPathStr = ""
             }
             isSwitchingVideo = false
             internalErrorText = (check.error || "Unsupported video file.") + " Select another video in Settings."
-            console.warn("org.ascii.luffy invalid video:", internalErrorText)
+            console.warn("org.ascii.wallpaper invalid video:", internalErrorText)
         }
         publishTelemetry()
     }
@@ -290,7 +666,26 @@ Item {
         )
     }
 
-    onVideoPathChanged: loadConfiguredVideo()
+    Timer {
+        id: pendingReloadTimer
+        interval: 20
+        repeat: false
+        onTriggered: root.loadConfiguredVideo()
+    }
+
+    onVideoPathChanged: {
+        if (!startupComplete) {
+            loadConfiguredVideo()
+        } else {
+            pendingReloadTimer.restart()
+        }
+    }
+
+    onApplySeqChanged: {
+        if (startupComplete && applySeq > lastHandledApplySeq) {
+            pendingReloadTimer.restart()
+        }
+    }
 
     onLivePausedChanged: {
         if (!activePipeline) {
@@ -319,6 +714,94 @@ Item {
         fontFamily: root.fontFamily || "Hack"
         rampPreset: root.rampPreset || "anime"
         customChars: root.customChars || " .:-=+*#%@"
+    }
+
+    TransitionEngine {
+        id: transitionEngine
+        selectionMode: root.transitionMode || "shuffle"
+        selectedEffectId: root.transitionSelectedId
+        disabledEffectsCsv: root.transitionDisabledIds || ""
+        repeatPolicy: root.transitionRepeatPolicy || "avoid_previous"
+        directionMode: root.transitionDirection || "forward"
+        restrictExpensive: root.transitionRestrictExpensive
+    }
+
+    Timer {
+        id: transitionDelayTimer
+        interval: 0
+        repeat: false
+        onTriggered: {
+            if (root.surfaceDestroyed) return
+            if (root.transitionPhase === "animating" || root.transitionPhase === "animating_preview") {
+                transitionAnim.restart()
+            }
+        }
+    }
+
+    NumberAnimation {
+        id: transitionAnim
+        target: root
+        property: "transitionProgress"
+        from: 0.0
+        to: 1.0
+        duration: Math.max(150, Math.min(4000, Math.round(
+            Math.max(300, Math.min(3000, Number(root.transitionDurationMs || 1500)))
+            / Math.max(0.5, Math.min(2.0, Number(root.transitionSpeed || 1.0)))
+        )))
+        easing.type: {
+            switch (root.transitionEasing) {
+            case "Linear": return Easing.Linear
+            case "InCubic": return Easing.InCubic
+            case "OutCubic": return Easing.OutCubic
+            case "InOutSine": return Easing.InOutSine
+            case "OutBack": return Easing.OutBack
+            default: return Easing.InOutCubic
+            }
+        }
+        onFinished: {
+            const wasPreview = (root.transitionPhase === "animating_preview")
+            root.completeTransition()
+            if (!wasPreview && root.hasValidFrame && root.activeVideoPathStr.length > 0) {
+                root.committedVideoPath = root.activeVideoPathStr
+                root.committedPlaybackSnapshot = root.capturePlaybackSnapshot()
+            }
+        }
+    }
+
+    Timer {
+        id: transitionSafetyTimer
+        interval: transitionAnim.duration + Math.max(0, Math.min(1500, Number(root.transitionDelayMs || 0))) + 3500
+        repeat: false
+        onTriggered: root.handleTransitionTimeout()
+    }
+
+    Timer {
+        id: oldCaptureTimeoutTimer
+        interval: 1000
+        repeat: false
+        onTriggered: root.handleCaptureTimeout("capturing_old")
+    }
+
+    Timer {
+        id: newCaptureTimeoutTimer
+        interval: 1000
+        repeat: false
+        onTriggered: root.handleCaptureTimeout("capturing_new")
+    }
+
+    // Isolated test-only fallback when running on headless software backends without RHI scheduledUpdateCompleted
+    Timer {
+        id: testCaptureFallbackTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            if (!root.allowSoftwareCaptureFallbackForTesting) return
+            if (root.transitionPhase === "capturing_old" || root.transitionPhase === "capturing_preview") {
+                root.finishOldCaptureAndSwitch()
+            } else if (root.transitionPhase === "capturing_new") {
+                root.finishNewCaptureAndAnimate()
+            }
+        }
     }
 
     AudioOutput {
@@ -430,6 +913,9 @@ Item {
                             root.hasDecodedFrame = false
                             root.activeFrameSeq = -1
                             root.isSwitchingVideo = false
+                            if (root.transitionPhase !== "idle") {
+                                root.handleTransitionTimeout()
+                            }
                         }
                     }
                     root.publishTelemetry()
@@ -441,12 +927,14 @@ Item {
                     root.hasDecodedFrame = false
                     root.activeFrameSeq = -1
                     root.internalErrorText = errorString || ("Media error (" + error + ")")
-                    console.warn("org.ascii.luffy MediaPlayer error:", error, errorString)
+                    console.warn("org.ascii.wallpaper MediaPlayer error:", error, errorString)
                     if (!root.livePaused && !root.explicitStopped && root.decodeRetryCount < 3
                         && root.activeVideoUrl.toString().length > 0) {
                         root.decodeRetryCount += 1
                         decodeRecoveryTimer.targetSeq = pipe.generation
                         decodeRecoveryTimer.restart()
+                    } else if (root.transitionPhase !== "idle") {
+                        root.handleTransitionTimeout()
                     }
                     root.publishTelemetry()
                 }
@@ -492,6 +980,23 @@ Item {
                     root.activeFrameSeq = pipe.generation
                     root.hasDecodedFrame = true
                     root.isSwitchingVideo = false
+                    if (!root.startupComplete) {
+                        root.startupComplete = true
+                    }
+                    if (root.transitionPhase === "preparing_new") {
+                        root.newCaptureReady = false
+                        newAsciiCapture.live = false
+                        newAsciiCapture.sourceItem = asciiShader
+                        root.transitionPhase = "capturing_new"
+                        newAsciiCapture.scheduleUpdate()
+                        newCaptureTimeoutTimer.restart()
+                        if (root.allowSoftwareCaptureFallbackForTesting) {
+                            testCaptureFallbackTimer.restart()
+                        }
+                    } else if (root.transitionPhase === "idle" && root.activeVideoPathStr.length > 0) {
+                        root.committedVideoPath = root.activeVideoPathStr
+                        root.committedPlaybackSnapshot = root.capturePlaybackSnapshot()
+                    }
                 }
             }
         }
@@ -571,6 +1076,16 @@ Item {
                 root.applyConfigMap(AsciiBridge.loadConfig())
             }
         }
+        function onApplyWallpaperConfigRequested(cfg) {
+            console.info("org.ascii.wallpaper AsciiSurface received applyWallpaperConfigRequested: bridgeHost=" + root.bridgeHost
+                + " transitionsAllowed=" + root.transitionsAllowed
+                + " VideoPath=" + (cfg ? cfg.VideoPath : "")
+                + " ApplyReason=" + (cfg ? cfg.ApplyReason : "")
+                + " ApplySeq=" + (cfg ? cfg.ApplySeq : ""))
+            root.applyConfigMap(cfg)
+            pendingReloadTimer.stop()
+            root.loadConfiguredVideo()
+        }
     }
 
     ShaderEffectSource {
@@ -638,20 +1153,117 @@ Item {
         fragmentShader: Qt.resolvedUrl("../shaders/ascii.frag.qsb")
     }
 
+    ShaderEffectSource {
+        id: oldAsciiCapture
+        objectName: "oldAsciiCapture"
+        anchors.fill: parent
+        z: -2
+        sourceItem: null
+        live: false
+        hideSource: false
+        smooth: true
+        textureSize: Qt.size(Math.max(1, Math.round(root.width)), Math.max(1, Math.round(root.height)))
+        onScheduledUpdateCompleted: root.finishOldCaptureAndSwitch()
+    }
+
+    ShaderEffectSource {
+        id: newAsciiCapture
+        objectName: "newAsciiCapture"
+        anchors.fill: parent
+        z: -2
+        sourceItem: null
+        live: false
+        hideSource: false
+        smooth: true
+        textureSize: Qt.size(Math.max(1, Math.round(root.width)), Math.max(1, Math.round(root.height)))
+        onScheduledUpdateCompleted: root.finishNewCaptureAndAnimate()
+    }
+
+    ShaderEffect {
+        id: transitionOverlay
+        objectName: "transitionOverlay"
+        anchors.fill: parent
+        z: 2
+        visible: (root.transitionPhase === "preparing_new"
+            || root.transitionPhase === "capturing_new"
+            || root.transitionPhase === "animating"
+            || root.transitionPhase === "animating_preview")
+            && root.oldCaptureReady
+            && oldAsciiCapture.sourceItem !== null
+
+        property var uOldAscii: oldAsciiCapture
+        property var uNewAscii: newAsciiCapture
+        property var uAtlas: atlasImg
+
+        readonly property real dpr: asciiShader.dpr
+        property vector4d uParams: Qt.vector4d(
+            (root.transitionPhase === "animating" || root.transitionPhase === "animating_preview") ? root.transitionProgress : 0.0,
+            Math.max(0, root.activeTransitionId),
+            root.transitionSeed,
+            Math.max(2, atlas.glyphCount)
+        )
+        property vector4d uScreenAndCell: Qt.vector4d(
+            asciiShader.physW,
+            asciiShader.physH,
+            asciiShader.cellW,
+            asciiShader.cellH
+        )
+        readonly property int effTransitionQuality: {
+            if (root.transitionQualityMode === "auto") {
+                return (root.effRenderQuality === 0 || (root.width * root.height) > (2560 * 1440)) ? 0 : 1
+            }
+            return Math.max(0, Math.min(2, Number(root.transitionQuality)))
+        }
+        property vector4d uStyle: Qt.vector4d(
+            Math.max(0.25, Math.min(2.0, Number(root.transitionIntensity || 1.0))),
+            effTransitionQuality,
+            root.activeTransitionReverse ? 1.0 : 0.0,
+            Math.max(0.0, Math.min(1.0, Number(root.transitionBackgroundFade)))
+        )
+        property vector4d uVisualA: Qt.vector4d(
+            Math.max(0.25, Math.min(2.0, Number(root.transitionStrength || 1.0))),
+            Math.max(0.0, Math.min(1.0, Number(root.transitionEdgeSoftness))),
+            Math.max(0.0, Math.min(2.0, Number(root.transitionNoiseIntensity))),
+            Math.max(0.0, Math.min(2.0, Number(root.transitionDistortion)))
+        )
+        property vector4d uVisualB: Qt.vector4d(
+            Math.max(0.0, Math.min(2.0, Number(root.transitionZoomIntensity))),
+            Math.max(0.0, Math.min(2.0, Number(root.transitionMovementIntensity))),
+            Math.max(0.0, Math.min(1.0, Number(root.transitionColorBlend))),
+            Math.max(0.25, Math.min(2.0, Number(root.transitionParticleDensity || 1.0)))
+        )
+        property vector4d uVisualC: Qt.vector4d(
+            Math.max(0.25, Math.min(2.0, Number(root.transitionWaveFrequency || 1.0))),
+            0.0,
+            0.0,
+            0.0
+        )
+
+        fragmentShader: Qt.resolvedUrl("../shaders/ascii_transition.frag.qsb")
+    }
+
     Component.onCompleted: {
         if (bridgeHost) {
             if (!AsciiBridge.registerHost(true) && AsciiBridge.dbusError.length > 0) {
-                console.warn("org.ascii.luffy D-Bus host registration failed:", AsciiBridge.dbusError)
+                console.warn("org.ascii.wallpaper D-Bus host registration failed:", AsciiBridge.dbusError)
             }
         }
         if (syncBridgeConfig) {
             applyConfigMap(AsciiBridge.loadConfig())
         }
+        pendingReloadTimer.stop()
         loadConfiguredVideo()
         publishTelemetry()
     }
 
     Component.onDestruction: {
+        surfaceDestroyed = true
+        videoSwitchSeq += 1
+        pendingVideoUrlStr = ""
+        pendingReloadTimer.stop()
+        decodeRecoveryTimer.targetSeq = -1
+        decodeRecoveryTimer.stop()
+        completeTransition()
         const oldPipe = root.activePipeline
         root.activePipeline = null
         retirePipeline(oldPipe)

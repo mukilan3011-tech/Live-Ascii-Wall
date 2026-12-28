@@ -187,12 +187,12 @@ void AsciiAtlas::rebuild()
 QUrl AsciiAtlas::defaultVideoUrl() const
 {
     const QString dataPath = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-        + QStringLiteral("/ascii-wallpaper/luffy-h264.mp4");
+        + QStringLiteral("/ascii-wallpaper/Samurai_ascii.mp4");
     if (QFileInfo::exists(dataPath)) {
         return QUrl::fromLocalFile(dataPath);
     }
     const QString localFallback = QCoreApplication::applicationDirPath()
-        + QStringLiteral("/../assets/luffy-h264.mp4");
+        + QStringLiteral("/../assets/Samurai_ascii.mp4");
     if (QFileInfo::exists(localFallback)) {
         return QUrl::fromLocalFile(QFileInfo(localFallback).canonicalFilePath());
     }
@@ -560,6 +560,7 @@ QVariantMap invokeProfileHelper(const QUrl &defaultUrl, const QStringList &args)
     proc.start(QStringLiteral("python3"), fullArgs);
     if (!proc.waitForFinished(15000)) {
         proc.kill();
+        proc.waitForFinished(1000);
         return {
             {QStringLiteral("valid"), false},
             {QStringLiteral("error"), QStringLiteral("Video analysis timed out.")},

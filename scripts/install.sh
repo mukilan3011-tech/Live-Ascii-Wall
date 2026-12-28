@@ -4,9 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$PROJECT_DIR/build"
-PLUGIN_ID="org.ascii.luffy"
+PLUGIN_ID="org.ascii.wallpaper"
+LEGACY_PLUGIN_ID="org.ascii.luffy"
 PLASMA_PKG_DIR="${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}"
-QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/luffy"
+QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/wallpaper"
+LEGACY_QML_INSTALL_DIR="${HOME}/.local/lib/qt6/qml/org/ascii/luffy"
 DATA_DIR="${HOME}/.local/share/ascii-wallpaper"
 STATE_DIR="${HOME}/.local/state/ascii-wallpaper"
 STATE_FILE="${STATE_DIR}/previous-wallpaper.json"
@@ -21,7 +23,6 @@ INSTALL_COMPLETE=0
 MUTATIONS_STARTED=0
 ROLLBACK_DONE=0
 ROLLBACK_TMP=""
-CREATED_REFERENCE_PNG=0
 CREATED_HOST_BIN=0
 PREEXIST_HOST_BIN=0
 CREATED_CLI_LINK=0
@@ -64,12 +65,7 @@ rollback_install() {
     fi
     ROLLBACK_DONE=1
 
-    # reference.png may be generated before the first user-install mutation.
-    # Clean it up even when the build or an earlier preflight step fails.
     if [[ "$MUTATIONS_STARTED" -eq 0 ]]; then
-        if [[ "$CREATED_REFERENCE_PNG" -eq 1 ]]; then
-            rm -f -- "$PROJECT_DIR/assets/reference.png" || true
-        fi
         return 0
     fi
 
@@ -78,7 +74,7 @@ rollback_install() {
     local host_bin="${HOME}/.local/bin/ascii-wallpaper-host"
     local cli_link="${HOME}/.local/bin/ascii-wallpaper"
     local manifest_file="${STATE_DIR}/install-manifest.json"
-    local video_link="${DATA_DIR}/luffy-h264.mp4"
+    local video_link="${DATA_DIR}/Samurai_ascii.mp4"
 
     warn "Installation failed; rolling back changes made during this run..."
 
@@ -215,10 +211,6 @@ rollback_install() {
             rmdir -- "$created_dir" 2>/dev/null || true
         fi
     done
-
-    if [[ "$CREATED_REFERENCE_PNG" -eq 1 ]]; then
-        rm -f -- "$PROJECT_DIR/assets/reference.png" || true
-    fi
 
     # Reload Plasma after restoring files/environment if this install attempted a reload.
     if [[ "$PLASMA_RELOAD_ATTEMPTED" -eq 1 ]]; then
@@ -581,13 +573,18 @@ fi
 log "Verified ${INSTALL_DESKTOP_LABEL} and required build/runtime dependencies."
 log "[1/7] System and dependency checks complete."
 
-# 3. Verify assets
-VIDEO_PATH="$PROJECT_DIR/assets/luffy-h264.mp4"
-[[ -f "$VIDEO_PATH" ]] || fail "Missing video asset: $VIDEO_PATH"
+# 3. Check optional local default video asset (not bundled in public source repo)
+VIDEO_PATH="$PROJECT_DIR/assets/Samurai_ascii.mp4"
+HAS_LOCAL_VIDEO=0
+if [[ -f "$VIDEO_PATH" ]]; then
+    HAS_LOCAL_VIDEO=1
+    log "Samurai default video verified."
+else
+    log "No bundled default video in assets/; users can select any local MP4 via 'ascii-wallpaper settings'."
+fi
 
 if [[ ! -f "$PROJECT_DIR/assets/reference.png" && -f "$PROJECT_DIR/assets/ascii-frame.png" ]]; then
     cp -n "$PROJECT_DIR/assets/ascii-frame.png" "$PROJECT_DIR/assets/reference.png"
-    CREATED_REFERENCE_PNG=1
 fi
 
 # 4. Ensure DBus session bus address is available
@@ -622,7 +619,7 @@ if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
     # Track whether plasmashell already mapped an older version of our C++ QML plugin
     PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
     if [[ -n "$PLASMA_PID" ]]; then
-        if grep -q "libasciiluffyplugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
+        if grep -qE "libascii(wallpaper|luffy)plugin" "/proc/${PLASMA_PID}/maps" 2>/dev/null; then
             NEED_PLASMA_RELOAD=1
         fi
 
@@ -837,27 +834,36 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 fi
 
-# 9. Link default video cleanly into user data dir (never overwrite user files or unrelated symlinks)
+# 9. Link local default video into user data dir if present (never overwrite user files or unrelated symlinks)
 mkdir -p "$DATA_DIR"
-VIDEO_LINK="$DATA_DIR/luffy-h264.mp4"
-VIDEO_REAL="$(readlink -f -- "$VIDEO_PATH" 2>/dev/null || true)"
-if [[ ! -e "$VIDEO_LINK" && ! -L "$VIDEO_LINK" ]]; then
-    ln -s "$VIDEO_PATH" "$VIDEO_LINK"
-    CREATED_VIDEO_LINK=1
-elif [[ -L "$VIDEO_LINK" ]]; then
-    EXISTING_VIDEO_REAL="$(readlink -f -- "$VIDEO_LINK" 2>/dev/null || true)"
-    if [[ -n "$VIDEO_REAL" && -n "$EXISTING_VIDEO_REAL" && "$EXISTING_VIDEO_REAL" == "$VIDEO_REAL" ]]; then
-        log "Reusing verified default video symlink: $VIDEO_LINK"
-    else
-        warn "Preserving existing user symlink at $VIDEO_LINK (target does not match bundled video $VIDEO_PATH)."
+LEGACY_VIDEO_LINK="$DATA_DIR/luffy-h264.mp4"
+if [[ -L "$LEGACY_VIDEO_LINK" ]]; then
+    LEGACY_REAL="$(readlink -f -- "$LEGACY_VIDEO_LINK" 2>/dev/null || true)"
+    if [[ "$LEGACY_REAL" == "$PROJECT_DIR/assets/luffy-h264.mp4" ]]; then
+        rm -f -- "$LEGACY_VIDEO_LINK" || true
     fi
-else
-    warn "Preserving existing user file at $VIDEO_LINK."
+fi
+VIDEO_LINK="$DATA_DIR/Samurai_ascii.mp4"
+if [[ "$HAS_LOCAL_VIDEO" -eq 1 ]]; then
+    VIDEO_REAL="$(readlink -f -- "$VIDEO_PATH" 2>/dev/null || true)"
+    if [[ ! -e "$VIDEO_LINK" && ! -L "$VIDEO_LINK" ]]; then
+        ln -s "$VIDEO_PATH" "$VIDEO_LINK"
+        CREATED_VIDEO_LINK=1
+    elif [[ -L "$VIDEO_LINK" ]]; then
+        EXISTING_VIDEO_REAL="$(readlink -f -- "$VIDEO_LINK" 2>/dev/null || true)"
+        if [[ -n "$VIDEO_REAL" && -n "$EXISTING_VIDEO_REAL" && "$EXISTING_VIDEO_REAL" == "$VIDEO_REAL" ]]; then
+            log "Reusing verified default video symlink: $VIDEO_LINK"
+        else
+            warn "Preserving existing user symlink at $VIDEO_LINK (target does not match bundled video $VIDEO_PATH)."
+        fi
+    else
+        warn "Preserving existing user file at $VIDEO_LINK."
+    fi
 fi
 
 # 10. Install or upgrade Plasma/Wallpaper KPackage for current user only (KDE Plasma 6)
 if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
-    log "[4/7] Installing Plasma 6 wallpaper plugin '$PLUGIN_ID'..."
+    log "[4/7] Installing ASCII Wallpaper Plasma 6 plugin..."
     if kpackagetool6 --type Plasma/Wallpaper --show "$PLUGIN_ID" >/dev/null 2>&1; then
         PREEXIST_KPKG=1
         KPKG_UPGRADED=1
@@ -886,7 +892,7 @@ if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
     [[ -f "${HOME}/.local/share/plasma/wallpapers/${PLUGIN_ID}/contents/shaders/ascii.frag.qsb" ]] || fail "Compiled shader ascii.frag.qsb missing after install."
 fi
 [[ -f "${QML_INSTALL_DIR}/qmldir" ]] || fail "QML module qmldir missing after install."
-[[ -f "${QML_INSTALL_DIR}/libasciiluffypluginplugin.so" ]] || fail "QML plugin shared library missing after install."
+[[ -f "${QML_INSTALL_DIR}/libasciiwallpaperpluginplugin.so" ]] || fail "QML plugin shared library missing after install."
 [[ -x "${HOME}/.local/bin/ascii-wallpaper-host" ]] || fail "Standalone host binary missing after install."
 
 # Record ownership manifest (checksum + systemd env provenance) for safe uninstall verification
@@ -982,9 +988,33 @@ if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
     fi
 
     # 12. Activate ASCII wallpaper on all current desktop screens and verify
-    log "[7/7] Activating Luffy ASCII wallpaper on all screens..."
+    log "[7/7] Activating ASCII Wallpaper on all screens..."
     ACTIVATION_ATTEMPTED=1
-    python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --video-path "$VIDEO_PATH"
+    if [[ "$HAS_LOCAL_VIDEO" -eq 1 ]]; then
+        python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate --video-path "$VIDEO_PATH"
+    else
+        python3 "$SCRIPT_DIR/plasma-wallpaper.py" activate
+    fi
+
+    # Safely remove obsolete legacy org.ascii.luffy package/QML files only AFTER new plugin is verified active
+    if kpackagetool6 --type Plasma/Wallpaper --show "$LEGACY_PLUGIN_ID" >/dev/null 2>&1; then
+        log "Removing legacy Plasma package '$LEGACY_PLUGIN_ID' after migration..."
+        kpackagetool6 --type Plasma/Wallpaper --remove "$LEGACY_PLUGIN_ID" >/dev/null 2>&1 ||
+            warn "Could not remove legacy Plasma package '$LEGACY_PLUGIN_ID'; you may remove it manually."
+    fi
+    if [[ -d "$LEGACY_QML_INSTALL_DIR" && ! -L "$LEGACY_QML_INSTALL_DIR" ]] &&
+       [[ -f "$LEGACY_QML_INSTALL_DIR/qmldir" ]] &&
+       grep -Fqx "module $LEGACY_PLUGIN_ID" "$LEGACY_QML_INSTALL_DIR/qmldir" 2>/dev/null; then
+        for legacy_file in \
+            "$LEGACY_QML_INSTALL_DIR/qmldir" \
+            "$LEGACY_QML_INSTALL_DIR/libasciiluffyplugin.so" \
+            "$LEGACY_QML_INSTALL_DIR/libasciiluffypluginplugin.so" \
+            "$LEGACY_QML_INSTALL_DIR/asciiluffyplugin.qmltypes"
+        do
+            [[ -f "$legacy_file" && ! -L "$legacy_file" ]] && rm -f -- "$legacy_file" || true
+        done
+        rmdir --ignore-fail-on-non-empty "$LEGACY_QML_INSTALL_DIR" 2>/dev/null || true
+    fi
 
     # Default login autostart to disabled on fresh install (ASCII runs now; previous wallpaper returns on next login)
     if [[ ! -f "${STATE_DIR}/autostart.json" && ! -L "${STATE_DIR}/autostart.json" ]]; then
@@ -996,7 +1026,14 @@ if [[ "$INSTALL_DESKTOP" == "plasma6" ]]; then
 
     printf '\n'
     printf '\033[1;32m  ✓ ASCII LIVE WALLPAPER INSTALLED SUCCESSFULLY!\033[0m\n'
-    printf '\033[1;36m  Your Luffy wallpaper is now active on KDE Plasma.\033[0m\n'
+    printf '\033[1;36m  Your ASCII Wallpaper is now active on KDE Plasma.\033[0m\n'
+    if [[ "$HAS_LOCAL_VIDEO" -eq 0 ]]; then
+        printf '\n'
+        printf '  First run: select your own MP4 wallpaper via:\n'
+        printf '    ascii-wallpaper settings   (Wallpaper -> Browse -> Apply Changes)\n'
+        printf '  or:\n'
+        printf '    ascii-wallpaper start --video-path /path/to/video.mp4\n'
+    fi
     printf '\n'
     printf '  Get started: ascii-wallpaper help\n\n'
 fi

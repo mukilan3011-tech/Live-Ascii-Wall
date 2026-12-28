@@ -680,10 +680,10 @@ class ManagedHostBackend(DesktopBackend):
             proc = subprocess.run(
                 [
                     qdbus_bin,
-                    "org.ascii.luffy.Control",
+                    "org.ascii.wallpaper.Control",
                     "/Control",
                     "org.freedesktop.DBus.Properties.Get",
-                    "org.ascii.luffy.Control",
+                    "org.ascii.wallpaper.Control",
                     "paused",
                 ],
                 env=dict(env),

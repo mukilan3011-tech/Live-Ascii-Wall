@@ -53,7 +53,7 @@ int main(int argc, char **argv)
           "Client mode must not register /Control");
 
     if (expectConflict) {
-        // 3a. Competing host case: another process owns org.ascii.luffy.Control
+        // 3a. Competing host case: another process owns org.ascii.wallpaper.Control
         CHECK(!bridge.registerHost(true), "registerHost(true) must fail when service is already owned");
         CHECK(!bridge.isHost(), "isHost must remain false on registration failure");
         CHECK(!bridge.dbusRegistered(), "dbusRegistered must remain false on registration failure");
@@ -84,8 +84,8 @@ int main(int argc, char **argv)
     CHECK(bus.objectRegisteredAt(QStringLiteral("/Control")) == nullptr,
           "Unregistering final monitor must unregister /Control");
     if (QDBusConnectionInterface *iface = bus.interface()) {
-        CHECK(!iface->isServiceRegistered(QStringLiteral("org.ascii.luffy.Control")).value(),
-              "org.ascii.luffy.Control must be released after unregisterHost()");
+        CHECK(!iface->isServiceRegistered(QStringLiteral("org.ascii.wallpaper.Control")).value(),
+              "org.ascii.wallpaper.Control must be released after unregisterHost()");
     }
 
     // 4. ConfigStore sanitization & corrupt JSON recovery

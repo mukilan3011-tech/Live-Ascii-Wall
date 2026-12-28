@@ -130,7 +130,7 @@ class TestPlasma6Delegation(unittest.TestCase):
             backend = Plasma6Backend(default_state_file=state_file)
 
             live_ascii = [
-                {"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.luffy", "general": {"Paused": "false"}}
+                {"id": 213, "screen": 0, "wallpaperPlugin": "org.ascii.wallpaper", "general": {"Paused": "false"}}
             ]
             with mock.patch.object(backend, "_query_live_desktops", return_value=live_ascii):
                 st = backend.status()

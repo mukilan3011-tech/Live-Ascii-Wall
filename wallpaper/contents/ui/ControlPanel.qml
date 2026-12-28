@@ -4,7 +4,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtMultimedia
-import org.ascii.luffy 1.0
+import org.ascii.wallpaper 1.0
 
 Item {
     id: panel
@@ -470,6 +470,7 @@ Item {
                     anchors.fill: parent
                     bridgeHost: false
                     syncBridgeConfig: false
+                    transitionsAllowed: false
                     videoPath: panel.videoPath
                     charSize: Math.max(5, Math.round(panel.charSize * 0.7))
                     density: panel.density

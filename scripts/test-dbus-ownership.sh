@@ -6,7 +6,7 @@ PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 HOST_BIN="${HOME}/.local/bin/ascii-wallpaper-host"
 [[ -x "$HOST_BIN" ]] || HOST_BIN="$PROJECT_DIR/build/ascii-wallpaper-host"
 DBUS_TEST_BIN="$PROJECT_DIR/build/ascii-dbus-test"
-VIDEO_PATH="$PROJECT_DIR/assets/luffy-h264.mp4"
+VIDEO_PATH="$PROJECT_DIR/assets/Samurai_ascii.mp4"
 
 log()  { printf '[dbus-test] %s\n' "$*"; }
 fail() { printf '[dbus-test] FAIL: %s\n' "$*" >&2; exit 1; }
@@ -18,7 +18,7 @@ fi
 [[ -x "$HOST_BIN" ]] || fail "ascii-wallpaper-host not found."
 [[ -x "$DBUS_TEST_BIN" ]] || fail "ascii-dbus-test not found."
 
-SERVICE="org.ascii.luffy.Control"
+SERVICE="org.ascii.wallpaper.Control"
 HOST_PID=""
 cleanup() {
     if [[ -n "$HOST_PID" ]] && kill -0 "$HOST_PID" 2>/dev/null; then
@@ -43,11 +43,11 @@ PLASMA_PID="$(pgrep -x plasmashell | head -n1 || true)"
 OWNER_PID="$(service_owner_pid)"
 [[ -n "$PLASMA_PID" && "$OWNER_PID" == "$PLASMA_PID" ]] || \
     fail "Expected plasmashell ($PLASMA_PID) to own $SERVICE, got '$OWNER_PID'."
-qdbus6 "$SERVICE" /Control org.ascii.luffy.Control.pause
+qdbus6 "$SERVICE" /Control org.ascii.wallpaper.Control.pause
 sleep 0.2
 [[ "$(qdbus6 "$SERVICE" /Control org.freedesktop.DBus.Properties.Get "$SERVICE" paused)" == "true" ]] || \
     fail "Plasma host did not transition to paused."
-qdbus6 "$SERVICE" /Control org.ascii.luffy.Control.play
+qdbus6 "$SERVICE" /Control org.ascii.wallpaper.Control.play
 sleep 0.2
 [[ "$(qdbus6 "$SERVICE" /Control org.freedesktop.DBus.Properties.Get "$SERVICE" playing)" == "true" ]] || \
     fail "Plasma host did not resume playing."
@@ -84,11 +84,11 @@ for _ in $(seq 1 30); do
 done
 [[ "$(service_owner_pid)" == "$HOST_PID" ]] || fail "Standalone host ($HOST_PID) did not claim $SERVICE."
 
-qdbus6 "$SERVICE" /Control org.ascii.luffy.Control.pause
+qdbus6 "$SERVICE" /Control org.ascii.wallpaper.Control.pause
 sleep 0.2
 [[ "$(qdbus6 "$SERVICE" /Control org.freedesktop.DBus.Properties.Get "$SERVICE" paused)" == "true" ]] || \
     fail "Standalone host did not pause over D-Bus."
-qdbus6 "$SERVICE" /Control org.ascii.luffy.Control.play
+qdbus6 "$SERVICE" /Control org.ascii.wallpaper.Control.play
 sleep 0.2
 [[ "$(qdbus6 "$SERVICE" /Control org.freedesktop.DBus.Properties.Get "$SERVICE" playing)" == "true" ]] || \
     fail "Standalone host did not resume over D-Bus."

@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import org.kde.plasma.plasmoid
-import org.ascii.luffy 1.0
+import org.ascii.wallpaper 1.0
 
 WallpaperItem {
     id: root
@@ -34,6 +34,35 @@ WallpaperItem {
 
         bridgeHost: true
         syncBridgeConfig: false
+        transitionsAllowed: true
+        transitionsEnabled: root.configuration.TransitionsEnabled !== undefined ? Boolean(root.configuration.TransitionsEnabled) : true
+        transitionDurationMs: root.configuration.TransitionDurationMs !== undefined ? Number(root.configuration.TransitionDurationMs) : 1500
+        transitionMode: root.configuration.TransitionMode || "shuffle"
+        transitionSelectedId: root.configuration.TransitionSelectedId !== undefined ? Number(root.configuration.TransitionSelectedId) : 0
+        transitionIntensity: root.configuration.TransitionIntensity !== undefined ? Number(root.configuration.TransitionIntensity) : 1.0
+        transitionEasing: root.configuration.TransitionEasing || "InOutCubic"
+        transitionQuality: root.configuration.TransitionQuality !== undefined ? Number(root.configuration.TransitionQuality) : 1
+        transitionDisabledIds: root.configuration.TransitionDisabledIds || ""
+        transitionOnStartup: root.configuration.TransitionOnStartup !== undefined ? Boolean(root.configuration.TransitionOnStartup) : true
+        transitionOnManual: root.configuration.TransitionOnManual !== undefined ? Boolean(root.configuration.TransitionOnManual) : true
+        transitionRepeatPolicy: root.configuration.TransitionRepeatPolicy || "avoid_previous"
+        transitionDirection: root.configuration.TransitionDirection || "forward"
+        transitionDelayMs: root.configuration.TransitionDelayMs !== undefined ? Number(root.configuration.TransitionDelayMs) : 0
+        transitionSpeed: root.configuration.TransitionSpeed !== undefined ? Number(root.configuration.TransitionSpeed) : 1.0
+        transitionStrength: root.configuration.TransitionStrength !== undefined ? Number(root.configuration.TransitionStrength) : 1.0
+        transitionBackgroundFade: root.configuration.TransitionBackgroundFade !== undefined ? Number(root.configuration.TransitionBackgroundFade) : 0.0
+        transitionEdgeSoftness: root.configuration.TransitionEdgeSoftness !== undefined ? Number(root.configuration.TransitionEdgeSoftness) : 0.5
+        transitionNoiseIntensity: root.configuration.TransitionNoiseIntensity !== undefined ? Number(root.configuration.TransitionNoiseIntensity) : 1.0
+        transitionDistortion: root.configuration.TransitionDistortion !== undefined ? Number(root.configuration.TransitionDistortion) : 1.0
+        transitionZoomIntensity: root.configuration.TransitionZoomIntensity !== undefined ? Number(root.configuration.TransitionZoomIntensity) : 1.0
+        transitionMovementIntensity: root.configuration.TransitionMovementIntensity !== undefined ? Number(root.configuration.TransitionMovementIntensity) : 1.0
+        transitionColorBlend: root.configuration.TransitionColorBlend !== undefined ? Number(root.configuration.TransitionColorBlend) : 1.0
+        transitionParticleDensity: root.configuration.TransitionParticleDensity !== undefined ? Number(root.configuration.TransitionParticleDensity) : 1.0
+        transitionWaveFrequency: root.configuration.TransitionWaveFrequency !== undefined ? Number(root.configuration.TransitionWaveFrequency) : 1.0
+        transitionQualityMode: root.configuration.TransitionQualityMode || "manual"
+        transitionRestrictExpensive: root.configuration.TransitionRestrictExpensive !== undefined ? Boolean(root.configuration.TransitionRestrictExpensive) : false
+        applyReason: root.configuration.ApplyReason || ""
+        applySeq: root.configuration.ApplySeq !== undefined ? Number(root.configuration.ApplySeq) : 0
         devicePixelRatioOverride: (Screen.devicePixelRatio && Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1.0
     }
 

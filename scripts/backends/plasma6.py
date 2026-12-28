@@ -20,7 +20,9 @@ from .base import (
     RestorationError,
 )
 
-PLUGIN_ID = "org.ascii.luffy"
+PLUGIN_ID = "org.ascii.wallpaper"
+LEGACY_PLUGIN_ID = "org.ascii.luffy"
+OUR_PLUGIN_IDS = (PLUGIN_ID, LEGACY_PLUGIN_ID)
 DEFAULT_PLASMA_SCRIPT = Path(__file__).resolve().parent.parent / "plasma-wallpaper.py"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
@@ -115,12 +117,17 @@ class Plasma6Backend(DesktopBackend):
         )
 
     def _persisted_containment_ids(self) -> list[str]:
-        """Inspect plasma-org.kde.plasma.desktop-appletsrc for persisted org.ascii.luffy containments."""
+        """Inspect plasma-org.kde.plasma.desktop-appletsrc for persisted ASCII Wallpaper containments."""
         if not self.applets_rc_path.is_file():
             return []
         mod = _load_plasma_module(self.script_path)
         try:
-            return list(mod.find_persisted_wallpaper_containments(self.applets_rc_path, PLUGIN_ID))
+            seen: list[str] = []
+            for pid in OUR_PLUGIN_IDS:
+                for cid in mod.find_persisted_wallpaper_containments(self.applets_rc_path, pid):
+                    if cid not in seen:
+                        seen.append(cid)
+            return seen
         except OSError as exc:
             raise BackendCommandError(
                 f"Cannot read Plasma containment configuration "
@@ -427,7 +434,7 @@ class Plasma6Backend(DesktopBackend):
                 details={"pluginId": PLUGIN_ID, "desktopCount": 0},
             ).to_dict()
 
-        active_screens = [d for d in desktops if d.get("wallpaperPlugin") == PLUGIN_ID]
+        active_screens = [d for d in desktops if d.get("wallpaperPlugin") in OUR_PLUGIN_IDS]
         any_active = len(active_screens) > 0
         all_paused = any_active and all(
             str((d.get("general") or {}).get("Paused", "false")).lower() == "true"
@@ -476,7 +483,7 @@ class Plasma6Backend(DesktopBackend):
             expected_plugin = target.get("wallpaperPlugin") or "org.kde.image"
             if live.get("wallpaperPlugin") != expected_plugin:
                 return False
-            if live.get("wallpaperPlugin") == PLUGIN_ID:
+            if live.get("wallpaperPlugin") in OUR_PLUGIN_IDS:
                 return False
 
             saved_image = (target.get("groups", {}).get("General") or {}).get("Image")

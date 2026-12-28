@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ascii_luffy_wallpaper VERSION 2.0.0 LANGUAGES CXX)
+project(ascii_wallpaper VERSION 2.0.0 LANGUAGES CXX)
 
 include(CTest)
 
@@ -25,10 +25,10 @@ set(QML_USER_INSTALL_DIR "$ENV{HOME}/.local/lib/qt6/qml" CACHE PATH "User-local 
 set(BIN_USER_INSTALL_DIR "$ENV{HOME}/.local/bin" CACHE PATH "User-local binary install path")
 set(WALLPAPER_SHADER_INSTALL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../wallpaper/contents/shaders" CACHE PATH "Output directory for compiled .qsb shaders")
 
-qt_add_qml_module(asciiluffyplugin
-    URI org.ascii.luffy
+qt_add_qml_module(asciiwallpaperplugin
+    URI org.ascii.wallpaper
     VERSION 1.0
-    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/luffy"
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/wallpaper"
     SOURCES
         AsciiAtlas.h
         AsciiAtlas.cpp
@@ -36,16 +36,18 @@ qt_add_qml_module(asciiluffyplugin
         AsciiBridge.cpp
         ConfigStore.h
         ConfigStore.cpp
+        TransitionEngine.h
+        TransitionEngine.cpp
     QML_FILES
         qml/AsciiSurface.qml
 )
 
-set_target_properties(asciiluffypluginplugin PROPERTIES
+set_target_properties(asciiwallpaperpluginplugin PROPERTIES
     BUILD_RPATH "${CMAKE_CURRENT_BINARY_DIR}"
     INSTALL_RPATH "$ORIGIN"
 )
 
-target_link_libraries(asciiluffyplugin PRIVATE
+target_link_libraries(asciiwallpaperplugin PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Quick
@@ -92,14 +94,15 @@ else()
     message(STATUS "Using discovered qsb executable: ${QT_QSB_COMMAND}")
 endif()
 
-# Embed compiled shader inside the org.ascii.luffy QML module for AsciiSurface.qml
-qt_add_shaders(asciiluffyplugin "ascii_module_shaders"
+# Embed compiled shader inside the org.ascii.wallpaper QML module for AsciiSurface.qml
+qt_add_shaders(asciiwallpaperplugin "ascii_module_shaders"
     BATCHABLE
     PRECOMPILE
     OPTIMIZED
-    PREFIX "/qt/qml/org/ascii/luffy"
+    PREFIX "/qt/qml/org/ascii/wallpaper"
     FILES
         "shaders/ascii.frag"
+        "shaders/ascii_transition.frag"
 )
 
 # Also compile standalone .qsb into wallpaper/contents/shaders/ for ControlPanel preview & packaging
@@ -144,7 +147,7 @@ add_executable(ascii-wallpaper-host
     ConfigStore.cpp
 )
 
-add_dependencies(ascii-wallpaper-host asciiluffyplugin asciiluffypluginplugin)
+add_dependencies(ascii-wallpaper-host asciiwallpaperplugin asciiwallpaperpluginplugin)
 
 target_include_directories(ascii-wallpaper-host PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -219,16 +222,40 @@ target_link_libraries(ascii-live-switch-test PRIVATE
     Qt6::Gui
     Qt6::Quick
     Qt6::Qml
+    Qt6::DBus
     PkgConfig::LIBAV
 )
 
+add_executable(ascii-transition-test
+    host/transition_test.cpp
+    ConfigStore.h
+    ConfigStore.cpp
+    TransitionEngine.h
+    TransitionEngine.cpp
+)
+
+target_include_directories(ascii-transition-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_link_libraries(ascii-transition-test PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+
 if(BUILD_TESTING)
+    find_program(DBUS_RUN_SESSION_BIN dbus-run-session)
     add_test(NAME primary_surface_coordinator COMMAND ascii-monitor-test)
-    add_test(NAME live_video_switch COMMAND ascii-live-switch-test)
+    if(DBUS_RUN_SESSION_BIN)
+        add_test(NAME live_video_switch COMMAND "${DBUS_RUN_SESSION_BIN}" -- $<TARGET_FILE:ascii-live-switch-test>)
+    else()
+        add_test(NAME live_video_switch COMMAND ascii-live-switch-test)
+    endif()
+    add_test(NAME transition_engine COMMAND ascii-transition-test)
 endif()
 
-install(TARGETS asciiluffyplugin asciiluffypluginplugin
-    LIBRARY DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/luffy"
+install(TARGETS asciiwallpaperplugin asciiwallpaperpluginplugin
+    LIBRARY DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/wallpaper"
 )
 
 install(TARGETS ascii-wallpaper-host
@@ -236,7 +263,7 @@ install(TARGETS ascii-wallpaper-host
 )
 
 install(FILES
-    "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/luffy/qmldir"
-    "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/luffy/asciiluffyplugin.qmltypes"
-    DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/luffy"
+    "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/wallpaper/qmldir"
+    "${CMAKE_CURRENT_BINARY_DIR}/qml/org/ascii/wallpaper/asciiwallpaperplugin.qmltypes"
+    DESTINATION "${QML_USER_INSTALL_DIR}/org/ascii/wallpaper"
 )

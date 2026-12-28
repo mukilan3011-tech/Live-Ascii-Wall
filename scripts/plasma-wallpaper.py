@@ -14,12 +14,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-PLUGIN_ID = "org.ascii.luffy"
+PLUGIN_ID = "org.ascii.wallpaper"
+LEGACY_PLUGIN_ID = "org.ascii.luffy"
+OUR_PLUGIN_IDS = (PLUGIN_ID, LEGACY_PLUGIN_ID)
 APPLETS_RC = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
 DEFAULT_STATE_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "previous-wallpaper.json"
 DEFAULT_CONFIG_FILE = Path.home() / ".config" / "ascii-wallpaper" / "config.json"
 DEFAULT_AUTOSTART_PREF_FILE = Path.home() / ".local" / "state" / "ascii-wallpaper" / "autostart.json"
-DEFAULT_VIDEO_PATH = Path(__file__).resolve().parent.parent / "assets" / "luffy-h264.mp4"
+DEFAULT_VIDEO_PATH = Path(__file__).resolve().parent.parent / "assets" / "Samurai_ascii.mp4"
+DEFAULT_DATA_VIDEO_PATH = Path.home() / ".local" / "share" / "ascii-wallpaper" / "Samurai_ascii.mp4"
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -46,7 +49,7 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 def load_shared_config() -> dict[str, Any]:
-    """Load ~/.config/ascii-wallpaper/config.json if present."""
+    """Load ~/.config/ascii-wallpaper/config.json if present, migrating legacy Luffy default safely."""
     if not DEFAULT_CONFIG_FILE.is_file():
         return {}
     try:
@@ -55,6 +58,14 @@ def load_shared_config() -> dict[str, Any]:
         raise RuntimeError(f"Failed to read shared configuration {DEFAULT_CONFIG_FILE}: {exc}") from exc
     if not isinstance(loaded, dict):
         raise RuntimeError(f"Invalid shared configuration format in {DEFAULT_CONFIG_FILE}: expected JSON object.")
+    vp = str(loaded.get("VideoPath") or "").strip()
+    if vp.lower() == "luffy-h264.mp4" or vp.lower().endswith(("/luffy-h264.mp4", "\\luffy-h264.mp4")):
+        if DEFAULT_DATA_VIDEO_PATH.is_file():
+            loaded["VideoPath"] = str(DEFAULT_DATA_VIDEO_PATH)
+        elif DEFAULT_VIDEO_PATH.is_file():
+            loaded["VideoPath"] = str(DEFAULT_VIDEO_PATH)
+        else:
+            loaded["VideoPath"] = ""
     return loaded
 
 
@@ -265,8 +276,9 @@ def parse_applets_wallpaper_sections(rc_path: Path) -> dict[str, dict[str, dict[
     return data
 
 
-def cmd_status(_args: argparse.Namespace) -> int:
+def cmd_status(args: argparse.Namespace) -> int:
     desktops = query_live_desktops()
+    verbose = bool(getattr(args, "verbose", False))
 
     use_color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
@@ -294,7 +306,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
         return 1
 
     active_count = sum(
-        d.get("wallpaperPlugin") == PLUGIN_ID for d in desktops
+        d.get("wallpaperPlugin") in OUR_PLUGIN_IDS for d in desktops
     )
 
     section("SYSTEM")
@@ -304,25 +316,27 @@ def cmd_status(_args: argparse.Namespace) -> int:
     for index, desktop in enumerate(desktops, start=1):
         plugin = desktop.get("wallpaperPlugin", "")
         general = desktop.get("general", {}) or {}
-        is_running = plugin == PLUGIN_ID
+        is_running = plugin in OUR_PLUGIN_IDS
 
         paused = value(general, "Paused", "false").lower() == "true"
 
         if is_running:
             status = (
-                color("1;33", "● PAUSED")
+                color("1;33", "PAUSED")
                 if paused
-                else color("1;32", "● RUNNING")
+                else color("1;32", "RUNNING")
             )
         else:
-            status = color("1;31", "● STOPPED")
+            status = color("1;31", "STOPPED")
 
         print()
         print(color("1;37", f"  DESKTOP {index}"))
         print(f"  Status          : {status}")
         print(f"  Desktop ID      : {desktop.get('id', '—')}")
         print(f"  Screen          : {int(desktop.get('screen', 0)) + 1}")
-        print(f"  Wallpaper       : {plugin or 'Unknown'}")
+        print(f"  Wallpaper       : {'ASCII Wallpaper' if is_running else (plugin or 'Unknown')}")
+        if verbose:
+            print(f"  Plugin ID       : {plugin or 'Unknown'}")
 
         if not is_running:
             continue
@@ -361,14 +375,14 @@ def cmd_backup(args: argparse.Namespace) -> int:
     if not desktops:
         raise RuntimeError("No Plasma desktops found via DBus.")
 
-    all_ours = all(d.get("wallpaperPlugin") == PLUGIN_ID for d in desktops)
+    all_ours = all(d.get("wallpaperPlugin") in OUR_PLUGIN_IDS for d in desktops)
     if all_ours and state_file.exists():
         print(f"Preserving existing previous-wallpaper backup at {state_file}")
         return 0
 
     if all_ours and not state_file.exists():
         print(
-            "Warning: Active wallpaper is already org.ascii.luffy and no prior backup exists.",
+            "Warning: Active wallpaper is already ASCII Wallpaper and no prior backup exists.",
             file=sys.stderr,
         )
         return 0
@@ -512,7 +526,7 @@ def _apply_video_profile(cfg: dict[str, Any], video_path: str) -> None:
 
 
 def notify_live_host_config(cfg: dict[str, Any]) -> bool:
-    """Push updated config to a running org.ascii.luffy.Control D-Bus host if registered."""
+    """Push updated config to a running org.ascii.wallpaper.Control D-Bus host if registered."""
     if not cfg:
         return False
     env = ensure_dbus_env()
@@ -520,9 +534,9 @@ def notify_live_host_config(cfg: dict[str, Any]) -> bool:
     proc = subprocess.run(
         [
             "qdbus6",
-            "org.ascii.luffy.Control",
+            "org.ascii.wallpaper.Control",
             "/Control",
-            "org.ascii.luffy.Control.applyWallpaperConfig",
+            "org.ascii.wallpaper.Control.applyWallpaperConfig",
             payload,
         ],
         env=env,
@@ -544,10 +558,6 @@ def cmd_activate(args: argparse.Namespace) -> int:
         # Apply saved manual profile or deterministic auto profile for this video
         # unless explicit visual overrides were passed on the command line.
         if cfg["VideoPath"] and not _has_explicit_visual_override(args):
-            _apply_video_profile(cfg, cfg["VideoPath"])
-    elif args.restart:
-        cfg["VideoPath"] = validate_video_file(str(DEFAULT_VIDEO_PATH))
-        if not _has_explicit_visual_override(args):
             _apply_video_profile(cfg, cfg["VideoPath"])
     else:
         shared_cfg = load_shared_config()
@@ -609,12 +619,14 @@ def cmd_activate(args: argparse.Namespace) -> int:
     cfg["ApplyReason"] = "startup"
     cfg["ApplySeq"] = int(time.time()) % 1000000000
 
-    if args.restart and any(d.get("wallpaperPlugin") == PLUGIN_ID for d in desktops):
+    if (args.restart and any(d.get("wallpaperPlugin") in OUR_PLUGIN_IDS for d in desktops)) or any(
+        d.get("wallpaperPlugin") == LEGACY_PLUGIN_ID for d in desktops
+    ):
         teardown_lines = [
             "var ds = desktops();",
             "for (var i = 0; i < ds.length; i++) {",
             "    var d = ds[i];",
-            f'    if (d.wallpaperPlugin === {js_val(PLUGIN_ID)}) {{ d.wallpaperPlugin = "org.kde.color"; }}',
+            f'    if (d.wallpaperPlugin === {js_val(PLUGIN_ID)} || d.wallpaperPlugin === {js_val(LEGACY_PLUGIN_ID)}) {{ d.wallpaperPlugin = "org.kde.color"; }}',
             "}",
         ]
         run_plasma_script("\n".join(teardown_lines))
@@ -642,13 +654,16 @@ def cmd_activate(args: argparse.Namespace) -> int:
     if inactive:
         raise RuntimeError(f"Activation verification failed for desktops: {inactive}")
 
-    print(f"Activated {PLUGIN_ID} on {len(after)} desktop screen(s).")
+    print(f"ASCII Wallpaper activated on {len(after)} desktop screen(s).")
     if APPLETS_RC.is_file():
         persisted_ids = wait_for_persisted_state(APPLETS_RC, expect_present=True, plugin_id=PLUGIN_ID)
         active_ids = [str(d["id"]) for d in after if d.get("id") is not None]
         missing_ids = [cid for cid in active_ids if cid not in persisted_ids]
         if missing_ids:
             set_persisted_containment_plugins(APPLETS_RC, {cid: PLUGIN_ID for cid in missing_ids})
+        stale_legacy = find_persisted_wallpaper_containments(APPLETS_RC, LEGACY_PLUGIN_ID)
+        if stale_legacy:
+            set_persisted_containment_plugins(APPLETS_RC, {cid: PLUGIN_ID for cid in stale_legacy})
     return 0
 
 
@@ -702,20 +717,21 @@ def cmd_restore(args: argparse.Namespace) -> int:
     if mismatches:
         raise RuntimeError(f"Restoration verification failed: {mismatches}")
 
-    # Ensure persistent Plasma containment config no longer selects org.ascii.luffy
+    # Ensure persistent Plasma containment config no longer selects ASCII Wallpaper (new or legacy ID)
     if APPLETS_RC.exists():
-        remaining = wait_for_persisted_state(APPLETS_RC, expect_present=False, plugin_id=PLUGIN_ID)
-        if remaining:
-            remaining = remove_persisted_plugin_references(
-                APPLETS_RC,
-                backup_desktops=saved_desktops,
-                plugin_id=PLUGIN_ID,
-            )
+        for pid in OUR_PLUGIN_IDS:
+            remaining = wait_for_persisted_state(APPLETS_RC, expect_present=False, plugin_id=pid)
             if remaining:
-                raise RuntimeError(
-                    f"Persistent configuration cleanup failed: {PLUGIN_ID} still present in "
-                    f"containment(s) {remaining} of {APPLETS_RC}."
+                remaining = remove_persisted_plugin_references(
+                    APPLETS_RC,
+                    backup_desktops=saved_desktops,
+                    plugin_id=pid,
                 )
+                if remaining:
+                    raise RuntimeError(
+                        f"Persistent configuration cleanup failed: {pid} still present in "
+                        f"containment(s) {remaining} of {APPLETS_RC}."
+                    )
 
     for d in after:
         img = d.get("general", {}).get("Image", "")
@@ -761,17 +777,18 @@ def cmd_apply_login_policy(args: argparse.Namespace) -> int:
         act_args = build_parser().parse_args(["activate"])
         return cmd_activate(act_args)
 
-    # Autostart disabled: restore previous wallpaper if backup exists, otherwise switch away from org.ascii.luffy
+    # Autostart disabled: restore previous wallpaper if backup exists, otherwise switch away from ASCII Wallpaper
     if state_file.is_file():
         res_args = build_parser().parse_args(["restore", "--state-file", str(state_file)])
         return cmd_restore(res_args)
 
     run_plasma_script(
-        f'for (var d of desktops()) {{ if (d.wallpaperPlugin === "{PLUGIN_ID}") '
+        f'for (var d of desktops()) {{ if (d.wallpaperPlugin === "{PLUGIN_ID}" || d.wallpaperPlugin === "{LEGACY_PLUGIN_ID}") '
         f'{{ d.wallpaperPlugin = "org.kde.image"; }} }}'
     )
     if APPLETS_RC.exists() and not APPLETS_RC.is_symlink():
-        remove_persisted_plugin_references(APPLETS_RC, backup_desktops=None, plugin_id=PLUGIN_ID)
+        for pid in OUR_PLUGIN_IDS:
+            remove_persisted_plugin_references(APPLETS_RC, backup_desktops=None, plugin_id=pid)
     return 0
 
 
@@ -780,6 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     s_status = sub.add_parser("status", help="Show active desktop wallpaper plugins.")
+    s_status.add_argument("-v", "--verbose", action="store_true", help="Include internal plugin IDs.")
     s_status.set_defaults(func=cmd_status)
 
     s_backup = sub.add_parser("backup", help="Backup current desktop wallpaper configuration.")

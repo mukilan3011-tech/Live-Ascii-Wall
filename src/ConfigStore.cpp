@@ -1,5 +1,6 @@
 #include "ConfigStore.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -66,6 +67,36 @@ QVariantMap ConfigStore::defaults() const
         {QStringLiteral("Loop"), true},
         {QStringLiteral("Volume"), 0.7},
         {QStringLiteral("Muted"), true},
+        {QStringLiteral("TransitionsEnabled"), true},
+        {QStringLiteral("TransitionDurationMs"), 1500},
+        {QStringLiteral("TransitionMode"), QStringLiteral("shuffle")},
+        {QStringLiteral("TransitionSelectedId"), 0},
+        {QStringLiteral("TransitionIntensity"), 1.0},
+        {QStringLiteral("TransitionEasing"), QStringLiteral("InOutCubic")},
+        {QStringLiteral("TransitionQuality"), 1},
+        {QStringLiteral("TransitionDisabledIds"), QString()},
+        {QStringLiteral("TransitionOnStartup"), true},
+        {QStringLiteral("TransitionOnManual"), true},
+        {QStringLiteral("TransitionRepeatPolicy"), QStringLiteral("avoid_previous")},
+        {QStringLiteral("TransitionDirection"), QStringLiteral("forward")},
+        {QStringLiteral("TransitionDelayMs"), 0},
+        {QStringLiteral("TransitionSpeed"), 1.0},
+        {QStringLiteral("TransitionStrength"), 1.0},
+        {QStringLiteral("TransitionBackgroundFade"), 0.0},
+        {QStringLiteral("TransitionEdgeSoftness"), 0.5},
+        {QStringLiteral("TransitionNoiseIntensity"), 1.0},
+        {QStringLiteral("TransitionDistortion"), 1.0},
+        {QStringLiteral("TransitionZoomIntensity"), 1.0},
+        {QStringLiteral("TransitionMovementIntensity"), 1.0},
+        {QStringLiteral("TransitionColorBlend"), 1.0},
+        {QStringLiteral("TransitionParticleDensity"), 1.0},
+        {QStringLiteral("TransitionWaveFrequency"), 1.0},
+        {QStringLiteral("TransitionQualityMode"), QStringLiteral("manual")},
+        {QStringLiteral("TransitionRestrictExpensive"), false},
+        {QStringLiteral("TransitionActivePreset"), QStringLiteral("Cinematic")},
+        {QStringLiteral("TransitionCustomPresetsJson"), QStringLiteral("{}")},
+        {QStringLiteral("ApplyReason"), QString()},
+        {QStringLiteral("ApplySeq"), 0},
     };
 }
 
@@ -109,6 +140,24 @@ QVariantMap ConfigStore::sanitize(const QVariantMap &raw, const QVariantMap &bas
     };
 
     copyStr(QStringLiteral("VideoPath"));
+    {
+        const QString vp = out.value(QStringLiteral("VideoPath")).toString().trimmed();
+        if (vp.compare(QStringLiteral("luffy-h264.mp4"), Qt::CaseInsensitive) == 0
+            || vp.endsWith(QStringLiteral("/luffy-h264.mp4"), Qt::CaseInsensitive)
+            || vp.endsWith(QStringLiteral("\\luffy-h264.mp4"), Qt::CaseInsensitive)) {
+            const QString dataSamurai = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + QStringLiteral("/ascii-wallpaper/Samurai_ascii.mp4");
+            const QString localSamurai = QCoreApplication::applicationDirPath()
+                + QStringLiteral("/../assets/Samurai_ascii.mp4");
+            if (QFileInfo::exists(dataSamurai)) {
+                out[QStringLiteral("VideoPath")] = dataSamurai;
+            } else if (QFileInfo::exists(localSamurai)) {
+                out[QStringLiteral("VideoPath")] = QFileInfo(localSamurai).canonicalFilePath();
+            } else {
+                out[QStringLiteral("VideoPath")] = QString();
+            }
+        }
+    }
     copyInt(QStringLiteral("CharSize"), 5, 28);
     copyDouble(QStringLiteral("Density"), 0.3, 2.2);
     copyDouble(QStringLiteral("Contrast"), 0.4, 3.0);
@@ -127,6 +176,49 @@ QVariantMap ConfigStore::sanitize(const QVariantMap &raw, const QVariantMap &bas
     copyBool(QStringLiteral("Loop"));
     copyDouble(QStringLiteral("Volume"), 0.0, 1.0);
     copyBool(QStringLiteral("Muted"));
+    copyBool(QStringLiteral("TransitionsEnabled"));
+    copyInt(QStringLiteral("TransitionDurationMs"), 300, 3000);
+    copyStr(QStringLiteral("TransitionMode"));
+    copyInt(QStringLiteral("TransitionSelectedId"), 0, 23);
+    copyDouble(QStringLiteral("TransitionIntensity"), 0.25, 2.0);
+    copyStr(QStringLiteral("TransitionEasing"));
+    copyInt(QStringLiteral("TransitionQuality"), 0, 2);
+    copyStr(QStringLiteral("TransitionDisabledIds"));
+    copyBool(QStringLiteral("TransitionOnStartup"));
+    copyBool(QStringLiteral("TransitionOnManual"));
+    copyStr(QStringLiteral("TransitionRepeatPolicy"));
+    copyStr(QStringLiteral("TransitionDirection"));
+    copyInt(QStringLiteral("TransitionDelayMs"), 0, 1500);
+    copyDouble(QStringLiteral("TransitionSpeed"), 0.5, 2.0);
+    copyDouble(QStringLiteral("TransitionStrength"), 0.25, 2.0);
+    copyDouble(QStringLiteral("TransitionBackgroundFade"), 0.0, 1.0);
+    copyDouble(QStringLiteral("TransitionEdgeSoftness"), 0.0, 1.0);
+    copyDouble(QStringLiteral("TransitionNoiseIntensity"), 0.0, 2.0);
+    copyDouble(QStringLiteral("TransitionDistortion"), 0.0, 2.0);
+    copyDouble(QStringLiteral("TransitionZoomIntensity"), 0.0, 2.0);
+    copyDouble(QStringLiteral("TransitionMovementIntensity"), 0.0, 2.0);
+    copyDouble(QStringLiteral("TransitionColorBlend"), 0.0, 1.0);
+    copyDouble(QStringLiteral("TransitionParticleDensity"), 0.25, 2.0);
+    copyDouble(QStringLiteral("TransitionWaveFrequency"), 0.25, 2.0);
+    copyStr(QStringLiteral("TransitionQualityMode"));
+    copyBool(QStringLiteral("TransitionRestrictExpensive"));
+    copyStr(QStringLiteral("TransitionActivePreset"));
+    copyStr(QStringLiteral("TransitionCustomPresetsJson"));
+
+    auto clampEnum = [&](const QString &k, const QStringList &allowed, const QString &fallback) {
+        const QString val = out.value(k).toString().trimmed();
+        if (!allowed.contains(val)) {
+            out[k] = fallback;
+        }
+    };
+    clampEnum(QStringLiteral("TransitionMode"), {QStringLiteral("shuffle"), QStringLiteral("random"), QStringLiteral("selected")}, QStringLiteral("shuffle"));
+    clampEnum(QStringLiteral("TransitionEasing"), {QStringLiteral("Linear"), QStringLiteral("InCubic"), QStringLiteral("OutCubic"), QStringLiteral("InOutCubic"), QStringLiteral("InOutSine"), QStringLiteral("OutBack")}, QStringLiteral("InOutCubic"));
+    clampEnum(QStringLiteral("TransitionRepeatPolicy"), {QStringLiteral("avoid_previous"), QStringLiteral("avoid_last_two"), QStringLiteral("allow")}, QStringLiteral("avoid_previous"));
+    clampEnum(QStringLiteral("TransitionDirection"), {QStringLiteral("forward"), QStringLiteral("reverse"), QStringLiteral("random")}, QStringLiteral("forward"));
+    clampEnum(QStringLiteral("TransitionQualityMode"), {QStringLiteral("manual"), QStringLiteral("auto")}, QStringLiteral("manual"));
+
+    copyStr(QStringLiteral("ApplyReason"));
+    copyInt(QStringLiteral("ApplySeq"), 0, 2000000000);
 
     return out;
 }

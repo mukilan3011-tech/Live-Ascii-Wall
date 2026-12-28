@@ -82,6 +82,126 @@
       <label>Mute video audio</label>
       <default>true</default>
     </entry>
+    <entry name="TransitionsEnabled" type="Bool">
+      <label>Enable randomized ASCII transitions when applying a new wallpaper</label>
+      <default>true</default>
+    </entry>
+    <entry name="TransitionDurationMs" type="Int">
+      <label>Transition animation duration in milliseconds</label>
+      <default>1500</default>
+    </entry>
+    <entry name="TransitionMode" type="String">
+      <label>Transition selection mode (shuffle, random, selected)</label>
+      <default>shuffle</default>
+    </entry>
+    <entry name="TransitionSelectedId" type="Int">
+      <label>Selected transition effect ID</label>
+      <default>0</default>
+    </entry>
+    <entry name="TransitionIntensity" type="Double">
+      <label>Transition effect intensity</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionEasing" type="String">
+      <label>Transition easing curve</label>
+      <default>InOutCubic</default>
+    </entry>
+    <entry name="TransitionQuality" type="Int">
+      <label>Transition animation quality (0=Low, 1=Balanced, 2=High)</label>
+      <default>1</default>
+    </entry>
+    <entry name="TransitionDisabledIds" type="String">
+      <label>Comma-separated disabled transition effect IDs</label>
+      <default></default>
+    </entry>
+    <entry name="TransitionOnStartup" type="Bool">
+      <label>Enable transitions on startup</label>
+      <default>true</default>
+    </entry>
+    <entry name="TransitionOnManual" type="Bool">
+      <label>Enable transitions on manual wallpaper change</label>
+      <default>true</default>
+    </entry>
+    <entry name="TransitionRepeatPolicy" type="String">
+      <label>Transition repeat avoidance policy</label>
+      <default>avoid_previous</default>
+    </entry>
+    <entry name="TransitionDirection" type="String">
+      <label>Transition direction (forward, reverse, random)</label>
+      <default>forward</default>
+    </entry>
+    <entry name="TransitionDelayMs" type="Int">
+      <label>Transition start delay in milliseconds</label>
+      <default>0</default>
+    </entry>
+    <entry name="TransitionSpeed" type="Double">
+      <label>Transition speed multiplier</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionStrength" type="Double">
+      <label>Overall transition strength</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionBackgroundFade" type="Double">
+      <label>Background fade intensity during transitions</label>
+      <default>0.0</default>
+    </entry>
+    <entry name="TransitionEdgeSoftness" type="Double">
+      <label>Transition edge softness</label>
+      <default>0.5</default>
+    </entry>
+    <entry name="TransitionNoiseIntensity" type="Double">
+      <label>Transition noise and glitch intensity</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionDistortion" type="Double">
+      <label>Transition distortion strength</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionZoomIntensity" type="Double">
+      <label>Transition zoom and radial expansion strength</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionMovementIntensity" type="Double">
+      <label>Transition particle and wave movement intensity</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionColorBlend" type="Double">
+      <label>Transition color blending strength</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionParticleDensity" type="Double">
+      <label>Transition particle and block density</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionWaveFrequency" type="Double">
+      <label>Transition wave frequency</label>
+      <default>1.0</default>
+    </entry>
+    <entry name="TransitionQualityMode" type="String">
+      <label>Transition quality mode (manual or auto)</label>
+      <default>manual</default>
+    </entry>
+    <entry name="TransitionRestrictExpensive" type="Bool">
+      <label>Restrict expensive shader transition effects</label>
+      <default>false</default>
+    </entry>
+    <entry name="TransitionActivePreset" type="String">
+      <label>Active transition preset name</label>
+      <default>Cinematic</default>
+    </entry>
+    <entry name="TransitionCustomPresetsJson" type="String">
+      <label>JSON store for custom transition presets</label>
+      <default>{}</default>
+    </entry>
+    <entry name="ApplyReason" type="String">
+      <label>Reason for last wallpaper configuration update</label>
+      <default></default>
+    </entry>
+    <entry name="ApplySeq" type="Int">
+      <label>Monotonic sequence number for manual wallpaper apply</label>
+      <default>0</default>
+    </entry>
   </group>
 
 </kcfg>
