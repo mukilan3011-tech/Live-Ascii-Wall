@@ -579,7 +579,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr,
                      "[ascii-wallpaper-host] ERROR: No video asset found.\n"
                      "Checked config (%s), ~/.local/share/ascii-wallpaper/Samurai_ascii.mp4, and ../assets/Samurai_ascii.mp4.\n"
-                     "Open Settings Studio (ascii-wallpaper settings), pass --video <path-to-mp4>, or set VideoPath in config.json.\n",
+                     "Open Settings Studio (ascii-wallpaper settings), pass --video <path-to-video>, or set VideoPath in config.json.\n",
                      qPrintable(configStore.filePath()));
         return 1;
     }
@@ -589,7 +589,7 @@ int main(int argc, char **argv)
     if (!probe.value(QStringLiteral("valid")).toBool()) {
         std::fprintf(stderr,
                      "[ascii-wallpaper-host] ERROR: Invalid or unsupported video asset '%s': %s\n"
-                     "Select another video in Settings, pass --video <path-to-mp4>, or clear VideoPath in %s to use the default video.\n",
+                     "Select another video in Settings, pass --video <path-to-video>, or clear VideoPath in %s to use the default video.\n",
                      qPrintable(resolvedVideo),
                      qPrintable(probe.value(QStringLiteral("error")).toString()),
                      qPrintable(configStore.filePath()));

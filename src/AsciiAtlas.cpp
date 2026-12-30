@@ -35,31 +35,6 @@ struct GpuAccelDetection {
     bool configured = false;
 };
 
-bool hasIntelIhdDriver()
-{
-    static const QStringList kDriDirs = {
-        QStringLiteral("/usr/lib/dri"),
-        QStringLiteral("/usr/lib64/dri"),
-        QStringLiteral("/usr/lib/x86_64-linux-gnu/dri"),
-        QStringLiteral("/usr/lib/aarch64-linux-gnu/dri"),
-    };
-    const QByteArray overrideDir = qgetenv("LIBVA_DRIVERS_PATH");
-    if (!overrideDir.isEmpty()) {
-        const QStringList paths = QString::fromLocal8Bit(overrideDir).split(QLatin1Char(':'), Qt::SkipEmptyParts);
-        for (const QString &p : paths) {
-            if (QFileInfo::exists(p + QStringLiteral("/iHD_drv_video.so"))) {
-                return true;
-            }
-        }
-    }
-    for (const QString &dir : kDriDirs) {
-        if (QFileInfo::exists(dir + QStringLiteral("/iHD_drv_video.so"))) {
-            return true;
-        }
-    }
-    return false;
-}
-
 GpuAccelDetection configureGpuAcceleration()
 {
     bool hasIntel = false;
@@ -90,33 +65,16 @@ GpuAccelDetection configureGpuAcceleration()
     if (hasNvidia) vendors << QStringLiteral("nvidia");
     const QString vendorStr = vendors.isEmpty() ? QStringLiteral("unknown") : vendors.join(QLatin1Char('+'));
 
-    // Respect explicit user overrides first
+    // Respect explicit user overrides only; otherwise allow Qt Multimedia's
+    // automatic hardware-device selection and software decoding fallback.
     if (qEnvironmentVariableIsSet("QT_FFMPEG_DECODING_HW_DEVICE_TYPES") || qEnvironmentVariableIsSet("LIBVA_DRIVER_NAME")) {
-        return {
-            vendorStr,
-            QString::fromLocal8Bit(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")),
-            true
-        };
-    }
-
-    if (hasIntel && !hasAmd) {
-        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "vaapi");
-        if (hasIntelIhdDriver()) {
-            qputenv("LIBVA_DRIVER_NAME", "iHD");
-            return {vendorStr, QStringLiteral("vaapi:iHD"), true};
+        const QString hwTypes = QString::fromLocal8Bit(qgetenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES")).trimmed();
+        const QString libvaDriver = QString::fromLocal8Bit(qgetenv("LIBVA_DRIVER_NAME")).trimmed();
+        QString configuredDesc = hwTypes.isEmpty() ? QStringLiteral("custom") : hwTypes;
+        if (!libvaDriver.isEmpty()) {
+            configuredDesc += QLatin1Char(':') + libvaDriver;
         }
-        return {vendorStr, QStringLiteral("vaapi:auto"), true};
-    }
-
-    if (hasAmd) {
-        // Let Mesa libva auto-select radeonsi instead of forcing Intel iHD
-        qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "vaapi");
-        return {vendorStr, QStringLiteral("vaapi:mesa"), true};
-    }
-
-    if (hasNvidia) {
-        // Do not force VA-API or iHD on NVIDIA-only hardware; allow FFmpeg/Qt auto-probing
-        return {vendorStr, QStringLiteral("auto"), false};
+        return {vendorStr, configuredDesc, true};
     }
 
     return {vendorStr, QStringLiteral("auto"), false};
@@ -251,20 +209,6 @@ QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
         return res;
     }
 
-    // Reject obvious non-video static image extensions early
-    const QString ext = fi.suffix().toLower();
-    static const QStringList kRejectedExts = {
-        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
-        QStringLiteral("webp"), QStringLiteral("bmp"), QStringLiteral("gif"),
-        QStringLiteral("svg"), QStringLiteral("txt"), QStringLiteral("json"),
-        QStringLiteral("md"), QStringLiteral("pdf"), QStringLiteral("mp3"),
-        QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg")
-    };
-    if (kRejectedExts.contains(ext)) {
-        res.insert(QStringLiteral("error"), QStringLiteral("Unsupported file type '.%1'. Please choose a video file (e.g. MP4).").arg(ext));
-        return res;
-    }
-
     AVFormatContext *fmtCtx = nullptr;
     const QByteArray pathBytes = localPath.toUtf8();
     int ret = avformat_open_input(&fmtCtx, pathBytes.constData(), nullptr, nullptr);
@@ -288,15 +232,64 @@ QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
     const QString fmtName = fmtCtx->iformat && fmtCtx->iformat->name
         ? QString::fromUtf8(fmtCtx->iformat->name).toLower()
         : QString();
-    if (fmtName.contains(QLatin1String("image2")) || fmtName.contains(QLatin1String("_pipe"))) {
-        res.insert(QStringLiteral("error"), QStringLiteral("File is a still image (%1), not a video.").arg(fmtName));
+    const QString fmtLongName = fmtCtx->iformat && fmtCtx->iformat->long_name
+        ? QString::fromUtf8(fmtCtx->iformat->long_name)
+        : fmtName;
+    if (fmtName.contains(QLatin1String("image2"))
+        || fmtName.contains(QLatin1String("_pipe"))
+        || fmtName == QLatin1String("tty")) {
+        res.insert(QStringLiteral("error"), QStringLiteral("File is a still image or non-video format (%1), not a video.").arg(fmtName));
         return res;
     }
 
+    const bool hasAudio = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+
+    bool sawAttachedPic = false;
     int videoIdx = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIdx >= 0 && (fmtCtx->streams[videoIdx]->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+        sawAttachedPic = true;
+        videoIdx = -1;
+    }
     if (videoIdx < 0) {
-        res.insert(QStringLiteral("error"), QStringLiteral("File contains no playable video stream."));
+        for (unsigned int i = 0; i < fmtCtx->nb_streams; ++i) {
+            AVStream *st = fmtCtx->streams[i];
+            if (!st || !st->codecpar || st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) {
+                continue;
+            }
+            if ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+                sawAttachedPic = true;
+                continue;
+            }
+            if (st->codecpar->width > 0 && st->codecpar->height > 0) {
+                videoIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    if (videoIdx < 0) {
+        if (sawAttachedPic && hasAudio) {
+            res.insert(QStringLiteral("error"), QStringLiteral("File is an audio file with attached cover art, not a video."));
+        } else if (sawAttachedPic) {
+            res.insert(QStringLiteral("error"), QStringLiteral("File only contains a still image stream."));
+        } else if (hasAudio) {
+            res.insert(QStringLiteral("error"), QStringLiteral("File is audio-only and contains no playable video stream."));
+        } else {
+            res.insert(QStringLiteral("error"), QStringLiteral("File contains no playable video stream."));
+        }
         return res;
+    }
+
+    // Record whether an extra attached cover art stream is also present alongside the video stream.
+    if (!sawAttachedPic) {
+        for (unsigned int i = 0; i < fmtCtx->nb_streams; ++i) {
+            AVStream *st = fmtCtx->streams[i];
+            if (st && st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
+                && (st->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+                sawAttachedPic = true;
+                break;
+            }
+        }
     }
 
     AVStream *vstream = fmtCtx->streams[videoIdx];
@@ -306,20 +299,47 @@ QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
         return res;
     }
 
+    const QString codecName = QString::fromUtf8(avcodec_get_name(cp->codec_id));
+    const AVCodecDescriptor *codecDesc = avcodec_descriptor_get(cp->codec_id);
+    const QString codecLongName = codecDesc && codecDesc->long_name
+        ? QString::fromUtf8(codecDesc->long_name)
+        : codecName;
+
     const AVCodec *codec = avcodec_find_decoder(cp->codec_id);
     if (!codec) {
-        res.insert(QStringLiteral("error"), QStringLiteral("No FFmpeg decoder available for codec '%1'.").arg(QString::fromUtf8(avcodec_get_name(cp->codec_id))));
+        res.insert(QStringLiteral("error"),
+                   QStringLiteral("Codec '%1' in container '%2' has no decoder available in the linked FFmpeg validation libraries.")
+                       .arg(codecName, fmtName));
         return res;
     }
 
-    // Reject single-frame attached cover art or 1-frame still images inside containers
-    if ((vstream->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
-        res.insert(QStringLiteral("error"), QStringLiteral("File only contains a still image stream."));
-        return res;
+    // Reject single-frame static GIFs while allowing animated GIFs (peek at most 2 packets, no decoding).
+    if (fmtName == QLatin1String("gif")) {
+        int gifFrames = 0;
+        AVPacket *pkt = av_packet_alloc();
+        if (pkt) {
+            while (gifFrames < 2 && av_read_frame(fmtCtx, pkt) >= 0) {
+                if (pkt->stream_index == videoIdx) {
+                    ++gifFrames;
+                }
+                av_packet_unref(pkt);
+            }
+            av_packet_free(&pkt);
+        }
+        if (gifFrames < 2) {
+            res.insert(QStringLiteral("error"), QStringLiteral("File is a static GIF image, not an animated video."));
+            return res;
+        }
     }
 
     double fps = 0.0;
-    const AVRational rate = av_guess_frame_rate(fmtCtx, vstream, nullptr);
+    AVRational rate = av_guess_frame_rate(fmtCtx, vstream, nullptr);
+    if (rate.num <= 0 || rate.den <= 0) {
+        rate = vstream->avg_frame_rate;
+    }
+    if (rate.num <= 0 || rate.den <= 0) {
+        rate = vstream->r_frame_rate;
+    }
     if (rate.num > 0 && rate.den > 0) {
         fps = av_q2d(rate);
     }
@@ -331,17 +351,23 @@ QVariantMap AsciiAtlas::validateVideo(const QString &pathOrUrl) const
         durationMs = static_cast<qint64>(vstream->duration * av_q2d(vstream->time_base) * 1000.0);
     }
 
-    const bool hasAudio = av_find_best_stream(fmtCtx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
-
     res.insert(QStringLiteral("valid"), true);
     res.insert(QStringLiteral("path"), localPath);
+    res.insert(QStringLiteral("fileName"), fi.fileName());
     res.insert(QStringLiteral("url"), QUrl::fromLocalFile(localPath).toString());
+    res.insert(QStringLiteral("container"), fmtName);
+    res.insert(QStringLiteral("containerLongName"), fmtLongName);
     res.insert(QStringLiteral("width"), cp->width);
     res.insert(QStringLiteral("height"), cp->height);
     res.insert(QStringLiteral("fps"), fps);
     res.insert(QStringLiteral("durationMs"), durationMs);
-    res.insert(QStringLiteral("codec"), QString::fromUtf8(avcodec_get_name(cp->codec_id)));
+    res.insert(QStringLiteral("codec"), codecName);
+    res.insert(QStringLiteral("codecLongName"), codecLongName);
+    res.insert(QStringLiteral("ffmpegDecoder"), QString::fromUtf8(codec->name));
+    res.insert(QStringLiteral("ffmpegDecoderAvailable"), true);
+    res.insert(QStringLiteral("validationBackend"), QStringLiteral("ffmpeg"));
     res.insert(QStringLiteral("hasAudio"), hasAudio);
+    res.insert(QStringLiteral("hasAttachedCoverArt"), sawAttachedPic);
     res.insert(QStringLiteral("error"), QString());
     return res;
 }

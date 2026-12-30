@@ -7,7 +7,7 @@
 
   <group name="General">
     <entry name="VideoPath" type="String">
-      <label>Path to MP4 video file</label>
+      <label>Path to video file</label>
       <default></default>
     </entry>
     <entry name="CharSize" type="Int">

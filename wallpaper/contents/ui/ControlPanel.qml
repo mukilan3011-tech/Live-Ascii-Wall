@@ -119,7 +119,7 @@ Item {
             ? pathStr.trim()
             : atlas.defaultVideoUrl.toString()
         if (target.length === 0) {
-            validationError = "No default video found. Browse to select an MP4."
+            validationError = "No default video found. Browse to select a video."
             videoMetaLabel = "No video loaded"
             return false
         }
@@ -253,7 +253,7 @@ Item {
 
     FileDialog {
         id: fileDialog
-        title: "Select MP4 / Video File"
+        title: "Select Video File"
         currentFolder: {
             const p = (panel.videoPath || "").trim()
             if (p.length > 0) {
@@ -265,8 +265,7 @@ Item {
             return StandardPaths.writableLocation(StandardPaths.HomeLocation)
         }
         nameFilters: [
-            "MP4 files (*.mp4)",
-            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi)",
+            "Video files (*.mp4 *.mkv *.webm *.mov *.m4v *.avi *.mpeg *.mpg *.wmv *.flv *.ts *.mts *.m2ts *.3gp *.ogv)",
             "All files (*)"
         ]
         onAccepted: panel.handleBrowseAccepted(selectedFile.toString())
@@ -510,7 +509,7 @@ Item {
                     QQC2.Label {
                         anchors.centerIn: parent
                         visible: thumbArea.containsMouse
-                        text: "Change MP4"
+                        text: "Change Video"
                         color: "#FFFFFF"
                         font.pixelSize: 11
                         font.weight: Font.Medium

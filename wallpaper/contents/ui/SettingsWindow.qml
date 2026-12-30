@@ -95,6 +95,24 @@ Window {
     property int profileRequestSeq: 0
     property string statusNote: ""
     property string validationError: ""
+    property var selectedVideoMeta: ({})
+    property string selectedVideoMetaTarget: ""
+
+    function refreshVideoMetadata(cachedCheck) {
+        const target = win.videoPath.trim().length > 0 ? win.videoPath.trim() : atlas.defaultVideoUrl.toString()
+        if (cachedCheck && cachedCheck.valid && (cachedCheck.path === target || cachedCheck.url === target)) {
+            win.selectedVideoMetaTarget = target
+            win.selectedVideoMeta = cachedCheck
+            return
+        }
+        if (win.selectedVideoMetaTarget === target && win.selectedVideoMeta && win.selectedVideoMeta.valid !== undefined) {
+            return
+        }
+        win.selectedVideoMetaTarget = target
+        win.selectedVideoMeta = target.length > 0 ? atlas.validateVideo(target) : ({})
+    }
+
+    onVideoPathChanged: Qt.callLater(function() { win.refreshVideoMetadata(null) })
 
     // Design System Tokens
     readonly property color bgBase: "#080B10"
@@ -445,6 +463,7 @@ Window {
         }
         win.validationError = ""
         win.videoPath = check.path
+        win.refreshVideoMetadata(check)
         win.loadProfileForVideo(check.path, true)
         win.showNote("Pending selection — open Apply tab to commit")
     }
@@ -461,6 +480,7 @@ Window {
             win.applyingWallpaper = false
             return
         }
+        win.refreshVideoMetadata(check)
         win.validationError = ""
         applyDebounce.stop()
         win.suppressExternalSync = true
@@ -579,7 +599,7 @@ Window {
 
     FileDialog {
         id: fileDialog
-        title: "Select MP4 / Video File"
+        title: "Select Video File"
         currentFolder: {
             const p = (win.videoPath || "").trim()
             if (p.length > 0) {
@@ -591,8 +611,7 @@ Window {
             return StandardPaths.writableLocation(StandardPaths.HomeLocation)
         }
         nameFilters: [
-            "MP4 files (*.mp4)",
-            "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi)",
+            "Video files (*.mp4 *.mkv *.webm *.mov *.m4v *.avi *.mpeg *.mpg *.wmv *.flv *.ts *.mts *.m2ts *.3gp *.ogv)",
             "All files (*)"
         ]
         onAccepted: win.handleBrowseAccepted(selectedFile.toString())
@@ -1165,7 +1184,7 @@ Window {
             }
             RowLayout {
                 spacing: 8
-                StudioBtn { label: "Browse MP4"; primary: true; onClicked: fileDialog.open() }
+                StudioBtn { label: "Browse Video"; primary: true; onClicked: fileDialog.open() }
                 StudioBtn { label: "Dismiss"; onClicked: win.validationError = "" }
             }
         }
@@ -1520,6 +1539,24 @@ Window {
                                 elide: Text.ElideMiddle
                                 Layout.fillWidth: true
                             }
+                            QQC2.Label {
+                                readonly property var meta: win.selectedVideoMeta
+                                visible: meta && meta.valid === true
+                                text: {
+                                    if (!meta || !meta.valid) return ""
+                                    const container = (meta.container || "").split(",")[0].toUpperCase()
+                                    const codec = (meta.codec || "").toUpperCase()
+                                    const res = meta.width + "×" + meta.height
+                                    const fps = meta.fps > 0 ? (Math.round(meta.fps * 10) / 10 + " fps") : "VFR"
+                                    const dur = meta.durationMs > 0 ? ((meta.durationMs / 1000.0).toFixed(1) + "s") : "Live"
+                                    const audio = meta.hasAudio ? "Audio" : "No Audio"
+                                    return [container, codec, res, fps, dur, audio].filter(function(s) { return s.length > 0 }).join(" • ")
+                                }
+                                color: win.textSecondary
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
                         }
 
                         StudioBtn {
@@ -1546,7 +1583,7 @@ Window {
                                 font.weight: Font.Medium
                             }
                             QQC2.Label {
-                                text: "Each MP4 stores its own tuned brightness, contrast, gamma, and density."
+                                text: "Each video stores its own tuned brightness, contrast, gamma, and density."
                                 color: win.textSecondary
                                 font.pixelSize: 10
                             }
@@ -2295,6 +2332,7 @@ Window {
                 const info = atlas.validateVideo(defUrl)
                 if (info.valid) {
                     win.videoPath = info.path
+                    win.refreshVideoMetadata(info)
                 }
             }
         }

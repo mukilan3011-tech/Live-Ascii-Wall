@@ -5,6 +5,8 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QString>
 
@@ -155,15 +157,23 @@ int main(int argc, char **argv)
     QCommandLineOption heightOpt(QStringLiteral("height"), QStringLiteral("Output height"), QStringLiteral("px"), QStringLiteral("1080"));
     QCommandLineOption cellOpt(QStringLiteral("char-size"), QStringLiteral("Character cell width"), QStringLiteral("px"), QStringLiteral("9"));
     QCommandLineOption scanOpt(QStringLiteral("scanlines"), QStringLiteral("Enable CRT scanlines"));
+    QCommandLineOption probeJsonOpt(QStringLiteral("probe-json"), QStringLiteral("Validate video file and print JSON metadata"), QStringLiteral("path"));
     parser.addOption(inputOpt);
     parser.addOption(outputOpt);
     parser.addOption(widthOpt);
     parser.addOption(heightOpt);
     parser.addOption(cellOpt);
     parser.addOption(scanOpt);
+    parser.addOption(probeJsonOpt);
     parser.process(app);
 
     AsciiAtlas atlasHelper;
+    if (parser.isSet(probeJsonOpt)) {
+        const QVariantMap probe = atlasHelper.validateVideo(parser.value(probeJsonOpt));
+        const QByteArray json = QJsonDocument(QJsonObject::fromVariantMap(probe)).toJson(QJsonDocument::Compact);
+        std::printf("%s\n", json.constData());
+        return probe.value(QStringLiteral("valid")).toBool() ? 0 : 1;
+    }
     const QImage atlas(atlasHelper.atlasUrl().toLocalFile());
     if (atlas.isNull()) {
         std::fprintf(stderr, "Failed to generate ASCII atlas\n");

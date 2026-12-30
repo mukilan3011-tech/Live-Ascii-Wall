@@ -595,7 +595,7 @@ Item {
             invalidateFrameState()
             activeVideoPathStr = ""
             isSwitchingVideo = false
-            internalErrorText = "No video selected. Open Settings Studio (ascii-wallpaper settings) to choose an MP4."
+            internalErrorText = "No video selected. Open Settings Studio (ascii-wallpaper settings) to choose a video."
             publishTelemetry()
             return
         }
@@ -913,6 +913,9 @@ Item {
                             root.hasDecodedFrame = false
                             root.activeFrameSeq = -1
                             root.isSwitchingVideo = false
+                            if (root.internalErrorText.length === 0) {
+                                root.internalErrorText = "Selected video format or codec could not be decoded by Qt Multimedia."
+                            }
                             if (root.transitionPhase !== "idle") {
                                 root.handleTransitionTimeout()
                             }

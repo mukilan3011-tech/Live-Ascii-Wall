@@ -432,17 +432,15 @@ def validate_video_file(path_str: str) -> str:
     p = Path(resolved)
     if not p.is_file():
         raise RuntimeError(f"Video file does not exist: {resolved}")
-    if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg", ".txt", ".md"}:
-        raise RuntimeError(f"Unsupported file type '{p.suffix}'. Expected a video file (e.g. MP4).")
     proc = subprocess.run(
         [
             "ffprobe",
             "-v",
             "error",
             "-select_streams",
-            "v:0",
+            "v",
             "-show_entries",
-            "format=format_name:stream=codec_type,width,height",
+            "format=format_name:stream=codec_type,width,height:stream_disposition=attached_pic",
             "-of",
             "json",
             resolved,
@@ -458,10 +456,15 @@ def validate_video_file(path_str: str) -> str:
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Failed to probe video file {resolved}: {exc}") from exc
     fmt_name = str(info.get("format", {}).get("format_name", "")).lower()
-    if "image2" in fmt_name or "_pipe" in fmt_name:
+    if "image2" in fmt_name or "_pipe" in fmt_name or fmt_name == "tty":
         raise RuntimeError(f"File is a still image ({fmt_name}), not a playable video: {resolved}")
-    streams = info.get("streams", [])
-    if not streams or int(streams[0].get("width", 0)) <= 0 or int(streams[0].get("height", 0)) <= 0:
+    streams = [
+        st for st in info.get("streams", [])
+        if int(st.get("disposition", {}).get("attached_pic", 0)) == 0
+        and int(st.get("width", 0)) > 0
+        and int(st.get("height", 0)) > 0
+    ]
+    if not streams:
         raise RuntimeError(f"File contains no valid video stream: {resolved}")
     return resolved
 
